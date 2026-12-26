@@ -6,6 +6,10 @@ replace `docs/` with `https://onurgumus.github.io/zero-csharp/` and
 marker to the full example and its imports. For a specific diagnostic,
 search its number in `docs/` and `sdk/ZeroCSharp.Sdk/Sdk/`.
 
+Older tags keep the guides in other folders of `docs/`. Find one by its file
+name, for example `git ls-files 'docs/**/query-data.md'`. If the name
+isn't there either, search `docs/` for the topic.
+
 ## Porting and libraries
 
 - Start with `docs/from-dotnet/check-compatibility.md` and

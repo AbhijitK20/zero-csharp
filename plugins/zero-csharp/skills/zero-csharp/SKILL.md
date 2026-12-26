@@ -66,7 +66,8 @@ worker inside a temporary scope can leave it using freed data.
 - Verify unfamiliar APIs against a matching checkout of
   [zero-csharp](https://github.com/OnurGumus/zero-csharp). Look in `samples/`,
   `sdk/test/fixtures/`, `lib/` and `zerocore/`. For a released version use
-  its `sdk-v<version>` tag. A newer branch or the
+  its `sdk-v<version>` tag; its guides may be in other folders of `docs/`, so
+  look for a guide by its file name. A newer branch or the
   [published docs](https://onurgumus.github.io/zero-csharp/) can describe
   features absent from the user's package.
 
