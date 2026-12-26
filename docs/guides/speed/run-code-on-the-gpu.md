@@ -196,6 +196,8 @@ template does.
 - **Choose names that C doesn't have.** The program exports each kernel under its name. If a C function has the same one, such as `write` or `exp`, they clash.
 - **A buffer can have up to 2 GB.**
 
+<a id="nvidia-gpus-cuda"></a>
+
 ## Run on NVIDIA GPUs
 
 The same kernels can also be built for a Linux machine with an NVIDIA GPU. You change one property, and the C# stays the same. The program then uses CUDA, NVIDIA's system for running code on its GPUs.
@@ -235,7 +237,6 @@ If `ptxas`, a tool from the CUDA toolkit, is on your `PATH`, the build uses it t
 <a id="2d-grids-a-tiled-matrix-multiply"></a>
 <a id="matrices-as-tensors"></a>
 <a id="atomics"></a>
-<a id="nvidia-gpus-cuda"></a>
 
 ## See also
 

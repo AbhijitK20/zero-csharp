@@ -18,6 +18,8 @@ library has types that use a removed item's place again.
 If you only need to add items and look them up, a list or a dictionary is simpler:
 [choose a collection](choose-a-collection.html) first.
 
+<a id="the-problem-with-removing"></a>
+
 ## Remove items one by one
 
 An [arena](../../reference/glossary.html#arena) frees all of its memory at once. That is right for items that
@@ -92,6 +94,8 @@ let found = jobs.Contains(build)  // false: build is stale
 - **`Remove`** takes the item out. Its place is free, and the next `Add` uses it. So a pool needs only as much
   memory as the largest number of items it had at one time.
 - **`Contains`** says whether the item of a handle is still there.
+
+<a id="how-a-pool-and-handles-help"></a>
 
 ### Why a handle and not a pointer
 
@@ -316,6 +320,8 @@ let best = Arena.Scratch(jobs, bestJob)
 ```
 
 After this, `best` is a handle in your pool, and the job it finds has the `Id` 19.
+
+<a id="a-linked-list-you-can-remove-from"></a>
 
 ## Use a linked list
 
@@ -691,10 +697,6 @@ for you on a desktop, using it after a reset stops the program with
 
 **A `ref` that you keep isn't checked.** In `ref Node n = ref node.Value`, the check happens when you call
 `Value`, and not when you use `n` later. After anything that frees memory, don't use `n` again.
-
-<a id="the-problem-with-removing"></a>
-<a id="how-a-pool-and-handles-help"></a>
-<a id="a-linked-list-you-can-remove-from"></a>
 
 ## See also
 

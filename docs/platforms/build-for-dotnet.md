@@ -183,6 +183,8 @@ fiber with a `PlatformNotSupportedException`.
 - With an SDK newer than 0.27.0, a build without a runtime identifier also has a `runtimes` folder with the Windows files. The
   same output then runs on Windows, even if you built it on Linux or macOS.
 
+<a id="whats-different-on.net"></a>
+
 ## What is different on .NET
 
 A zero program that is built for .NET gives the same results, but some things
@@ -248,6 +250,8 @@ work stays the same. Two things are different:
 
 This is true for the default types, `ZeroDotnetTypes=Zero`. With `Net`, `Task` is .NET's own, and `Task.Run` runs work [in
 parallel](#two-modes-whose-task).
+
+<a id="threadstatic-fields"></a>
 
 #### Fields with `[ThreadStatic]`
 
@@ -327,9 +331,6 @@ ZERO_GC_STRESS=1 dotnet bin/Debug/net11.0/MyApp.dll
 
 See also: [Debug a program](../errors/debug-a-program.html), and [What behaves
 differently](../from-dotnet/what-behaves-differently.html), for code that comes from .NET.
-
-<a id="whats-different-on.net"></a>
-<a id="threadstatic-fields"></a>
 
 ## See also
 

@@ -329,6 +329,8 @@ a particular sensor or display. The blinking program, the pin tests and the butt
 been run on a real board. If something on these pages fails on yours, please [report
 it](https://github.com/OnurGumus/zero-csharp/issues).
 
+<a id="use-the-second-core"></a>
+
 ## Use the Pico 2's second core
 
 The Pico 2's chip has two processor cores, so it can do two pieces of work at the same moment.
@@ -443,7 +445,6 @@ several fields have to change together.
 - An exception on core 1 that nothing catches ends the program.
 
 <a id="the-console-over-usb"></a>
-<a id="use-the-second-core"></a>
 <a id="share-data-with-an-interrupt-handler"></a>
 <a id="talk-to-a-sensor-over-i2c"></a>
 <a id="talk-to-a-display-or-memory-over-spi"></a>

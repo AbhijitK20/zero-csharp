@@ -414,6 +414,8 @@ completes the task.
 See also the [`Socket`](../../reference/library/socket.html) and
 [`IPAddress`](../../reference/library/ipaddress.html) references.
 
+<a id="async-methods"></a>
+
 ## Use sockets with async and await
 
 Every socket call that can wait also has an async form, as in .NET. This part shows an echo server
@@ -656,7 +658,6 @@ objects once it is running.
 
 See also: [Handle network errors](handle-network-errors.html).
 
-<a id="async-methods"></a>
 <a id="timeouts"></a>
 <a id="when-something-goes-wrong"></a>
 

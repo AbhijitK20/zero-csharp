@@ -573,6 +573,8 @@ Copying, moving, `FileInfo` and directories need more functions, such as `rename
 of them. For macOS, Windows, Android and WebAssembly, the library translates where the system's version is
 different. On the Commander X16 it uses the KERNAL, the machine's built-in system.
 
+<a id="copy-move-and-look-at-a-file"></a>
+
 ## Copy, move and delete files
 
 This part shows how to copy, rename and delete a file, and how to find out its size and the time of its last
@@ -919,7 +921,6 @@ Copying, moving, `FileInfo` and `FileError` work on Linux, macOS, Windows, Andro
 On DOS, UEFI and microcontrollers a program that uses them builds, but the calls fail. The table in
 [Where files work](#on-each-target) lists every system.
 
-<a id="copy-move-and-look-at-a-file"></a>
 <a id="without-blocking"></a>
 
 ## See also
