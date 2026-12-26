@@ -144,7 +144,7 @@ that was typed, then turn it into a number and compare:
 <!-- sample: samples/QuizStep2.cs check -->
 ```csharp
 ReadOnlySpan<char> answer = buffer.Slice(0, Math.Min(length, buffer.Length));
-if (Str.TryParse(answer.Trim(), out long value) && value == a + b)
+if (long.TryParse(answer.Trim(), out long value) && value == a + b)
 {
     right++;
     Console.WriteLine("right");
@@ -163,7 +163,7 @@ else
 let check length a b =
     let answer = ReadOnlySpan<char>(buffer, 0, length)
     let mutable value = 0L
-    if Str.TryParse(answer.Trim(), &value) && value = int64 (a + b) then
+    if Int64.TryParse(answer.Trim(), &value) && value = int64 (a + b) then
         printfn "right"
         true
     else
@@ -191,8 +191,8 @@ let rec quiz i right asked =
   length of the line, for example 40, but the buffer holds only the first 32 characters. Asking for 40
   of 32 characters would be an error. Step 3 handles long lines better.
 - `answer.Trim()` leaves out spaces at both ends, again without copying.
-- `Str.TryParse` reads a number from the characters. It returns `false` if they aren't a number, so
-  `seven` ends in the `else` part. `Str` is another class from zero mode's own library.
+- `long.TryParse` reads a signed 64-bit integer directly from the span. It returns `false` for
+  `seven` or a number outside that range, so the quiz takes the `else` branch.
 
 </div>
 
@@ -205,10 +205,9 @@ In `check`:
   `min length buffer.Length`: for a line of 40 characters, `In.ReadLine` returns 40, but the buffer
   holds only the first 32. Step 3 handles long lines better.
 - `answer.Trim()` leaves out spaces at both ends, again without copying.
-- `Str.TryParse` reads a number from the characters and puts it in `value`. It returns `false` if they
-  aren't a number, so `seven` ends in the `else` part. `Str` is another class from zero mode's own
-  library. It has several versions of `TryParse` that differ only in the type of `value`, so you have to
-  pass `&value` yourself. F#'s usual `let ok, value = ...` form can't choose between them.
+- `Int64.TryParse` reads a signed 64-bit integer directly from the span. Passing `&value` lets it
+  write the answer into the mutable variable. It returns `false` for `seven` or a number outside
+  that range.
 
 `quiz` is the loop. F# has no `break` to leave a `for` loop early, so the function calls itself for the
 next question and passes the two counts along. It stops when the questions or the answers run out.
