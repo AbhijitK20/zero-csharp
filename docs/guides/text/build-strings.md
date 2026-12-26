@@ -182,18 +182,16 @@ can wait in the middle, [an arena of its own](../concurrency/protect-shared-data
 
 ### Example: keep lines for a report
 
-The tutorial's quiz lists all wrong answers at the end. It creates an arena called `keep` when the
-program starts, which lasts as long as the program. For each wrong answer it builds one line there and
-adds it to a list:
+The [browser quiz](../../get-started/browser.html) keeps a list of strings until it prints
+the final report. It adds at most six lines, one for each wrong answer. Use interpolation
+in C# or `sprintf` in F# to make each line.
 
 <!-- sample: samples/Quiz.cs record -->
 ```csharp
 else
 {
     Console.WriteLine($"no, it's {a + b}");
-    // Kept until the end, so the string is built in `keep`, not in
-    // the buffer the next answer overwrites.
-    mistakes.Add(Str.Format(keep, $"  {a} + {b} = {a + b}, not {value}")!);
+    mistakes.Add($"  {a} + {b} = {a + b}, not {value}");
 }
 ```
 
@@ -201,11 +199,8 @@ else
 
 <!-- sample: samples/Quiz.fs record -->
 ```fsharp no-check reason="a zero program: the SDK tests build and run it"
-// Kept until the end, so the line is made in `keep`, not on the heap for
-// good (sprintf's) or in the buffer the next answer overwrites.
 let remember a b (answer: int64) =
-    let line = keep.Sprintf "  %d + %d = %d, not %d" a b (a + b) answer
-    mistakes.Add(line) |> ignore
+    mistakes.Add(sprintf "  %d + %d = %d, not %d" a b (a + b) answer)
 ```
 
 One of these strings is `  5 + 0 = 5, not 7`. The numbers are copied into it, so it doesn't matter

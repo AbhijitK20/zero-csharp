@@ -172,6 +172,9 @@ ALL_SAMPLES=(
     Simd
     Kernels
     Strings
+    LineSums
+    OrderQueue
+    WordGroups
     StringFuzz
     WebEncode
     QuizStep1
@@ -299,6 +302,9 @@ DOS_SAMPLES=(
     Env
     GenericStatics
     Strings
+    LineSums
+    OrderQueue
+    WordGroups
     StringFuzz
     QuizStep1
     QuizStep2
@@ -496,6 +502,9 @@ ARM_SAMPLES=(
     Env
     GenericStatics
     Strings
+    LineSums
+    OrderQueue
+    WordGroups
     QuizStep1
     QuizStep2
     QuizStep3

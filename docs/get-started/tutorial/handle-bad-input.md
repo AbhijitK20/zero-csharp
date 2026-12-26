@@ -82,7 +82,7 @@ while (true)
         Console.WriteLine("skipped");
         break;
     }
-    if (!Str.TryParse(answer, out long value))
+    if (!long.TryParse(answer, out long value))
     {
         Console.WriteLine($"\"{answer}\" isn't a number");
         continue;
@@ -131,7 +131,7 @@ let rec ask i a b =
         if answer.Length = 0 then
             printfn "skipped"
             Skipped
-        elif not (Str.TryParse(answer, &value)) then
+        elif not (Int64.TryParse(answer, &value)) then
             printfn "\"%s\" isn't a number" (answer.ToString())
             ask i a b
         elif value = int64 (a + b) then
@@ -200,7 +200,7 @@ the end of the input it returns `-1`.
 
 ### The answer isn't a number
 
-`Str.TryParse` returns `false`, and the message shows the player what they typed.
+`long.TryParse` in C# and `Int64.TryParse` in F# return `false`. The message shows the player what they typed.
 
 <div class="lang-text" data-lang="csharp">
 
@@ -309,7 +309,7 @@ sees a broken character, and it treats the line like any other text that isn't a
 
 - `In.ReadLine` tells you about a line that didn't fit: the length it returns is larger than the buffer.
 - `-1` means that there is no more input, and `0` means an empty line.
-- `Str.TryParse` returns `false` for text that isn't a number, so no exception is needed.
+- `TryParse` returns `false` for text that isn't a number, so no exception is needed.
 
 Next, [keep the mistakes](keep-the-mistakes.html): the quiz remembers every wrong answer and lists them
 all at the end.

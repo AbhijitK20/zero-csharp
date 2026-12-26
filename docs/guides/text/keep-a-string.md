@@ -95,48 +95,33 @@ free every string in it at once, so make sure that nobody still uses one.
 
 ## Keep many strings in a list
 
-.NET's `List<string>` works for this. If you want the list itself in the arena too, use `RefList<string>`. It is one
-of Zero's [arena collections](../../memory/collections/choose-a-collection.html#when-to-use-an-arena-collection-instead). Here is how a quiz
-keeps its mistakes, in three parts. First it makes the arena and the list:
+The [browser quiz](../../get-started/browser.html) saves one line for each wrong answer.
+It asks six questions and prints the report just before it exits. A single `List<string>`
+(`ResizeArray<string>` in F#) has room for all six lines when you pass `Questions` as its capacity.
 
 <!-- sample: samples/Quiz.cs keep -->
 ```csharp
-// Lives until the end: the mistakes are kept here, the list and its strings.
-Arena keep = Arena.Create(4096);
-RefList<string> mistakes = RefList<string>.Create(keep);
-if (!mistakes.IsCreated)
-{
-    Console.WriteLine("Arena.Create failed");
-    return 1;
-}
+// At most one mistake per question, kept for the final report.
+var mistakes = new List<string>(Questions);
 ```
 
 <div class="fs-alt"></div>
 
 <!-- sample: samples/Quiz.fs keep -->
 ```fsharp no-check reason="a zero program: the SDK tests build and run it"
-// Lives until the end: the mistakes are kept here, the list and its strings.
-let keep = Arena.Create(4096un)
-let mistakes = RefList<string>.Create(keep)
-if not mistakes.IsCreated then
-    printfn "Arena.Create failed"
-    exit 1
+// At most one mistake per question, kept for the final report.
+let mistakes = ResizeArray<string>(Questions)
 ```
 
-`IsCreated` is false if there was no memory for the list.
-
-For each wrong answer, it adds a line of text. It doesn't need the buffer for that, because the numbers are already
-in variables. `Str.Format(arena, $"...")` builds the text directly in the arena, so there is no second string to
-copy. In F#, `arena.Sprintf` does the same with a `printf` format:
+Make the line from the numbers while you have them. Each line stays in the list
+when the next question reuses the input buffer.
 
 <!-- sample: samples/Quiz.cs record -->
 ```csharp
 else
 {
     Console.WriteLine($"no, it's {a + b}");
-    // Kept until the end, so the string is built in `keep`, not in
-    // the buffer the next answer overwrites.
-    mistakes.Add(Str.Format(keep, $"  {a} + {b} = {a + b}, not {value}")!);
+    mistakes.Add($"  {a} + {b} = {a + b}, not {value}");
 }
 ```
 
@@ -144,11 +129,8 @@ else
 
 <!-- sample: samples/Quiz.fs record -->
 ```fsharp no-check reason="a zero program: the SDK tests build and run it"
-// Kept until the end, so the line is made in `keep`, not on the heap for
-// good (sprintf's) or in the buffer the next answer overwrites.
 let remember a b (answer: int64) =
-    let line = keep.Sprintf "  %d + %d = %d, not %d" a b (a + b) answer
-    mistakes.Add(line) |> ignore
+    mistakes.Add(sprintf "  %d + %d = %d, not %d" a b (a + b) answer)
 ```
 
 At the end it prints them:
@@ -183,9 +165,10 @@ Mistakes:
   5 + 0 = 5, not 7
 ```
 
-Remember that a list holds references to strings and not the characters. If you put a string from another arena into
-the list, and then empty that arena, the list refers to freed memory. So copy the string into an arena that lives
-as long as the list.
+A list holds references to strings. A temporary scope around just one answer would
+free the line before the report could print it. For repeated games, the
+[tutorial](../../get-started/tutorial/keep-the-mistakes.html) shows how to reuse one
+array of numbers and format them when you print the report.
 
 ## Build a long text and keep only the result
 
