@@ -619,7 +619,7 @@ test_exception_handling() {
     pass "$name"
 }
 
-# The examples of docs/how-to/errors/ with ordinary handlers print what the
+# The examples of docs/errors/ with ordinary handlers print what the
 # pages say, and the ones in a scope leave nothing on the heap.
 test_exception_examples() {
     local name="docs examples with try/catch/finally" project dir cfg exe
@@ -1693,7 +1693,7 @@ test_fsharp_wasm() {
     check_counter_page "$name" "$page" "$out/ZeroCounter.wasm"
 }
 
-# The tutorial's project (docs/how-to/web/keep-page-state-in-csharp.md): web/Kanban
+# The tutorial's project (docs/platforms/web/keep-page-state-in-csharp.md): web/Kanban
 # copied next to the page's .csproj builds, the prerender project writes the
 # page with the board in it, and the output folder is the site, which
 # tests/web-kanban.mjs tests as the repository's build.
@@ -7550,7 +7550,7 @@ test_statics_filled_on_first_use() {
 # through lib/ (the package's no-alloc/*.txt), in programs for the Pico 2,
 # the host and Windows, and in a library built for the host. Each fixture line
 # marked "// warns" warns, and nothing else. csnoalloc and fsnoalloc are the
-# examples of docs/how-to/memory/check-a-method-never-allocates.md. Only the IL (ZeroBuildsNative=false): the check runs
+# examples of docs/memory/checks/check-a-method-never-allocates.md. Only the IL (ZeroBuildsNative=false): the check runs
 # after CoreCompile, and the pico2 link needs Docker on a Mac.
 test_handlers_that_allocate() {
     local name="handlers that allocate or wait" fixture file dir want got
@@ -8987,7 +8987,7 @@ test_doc_programs() {
     pass "$name"
 }
 
-# docs/how-to/speed/use-simd.md's ZeroInstructionSet, per target architecture: the
+# docs/guides/speed/use-simd.md's ZeroInstructionSet, per target architecture: the
 # Simd sample takes its SIMD path, and the result matches the scalar one.
 test_simd_instruction_set() {
     local name="simd instruction set" dir out
