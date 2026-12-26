@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate docs/reference/*.md from the public types in lib/*.cs.
+"""Generate docs/reference/library/*.md from the public types in lib/*.cs.
 
 Each page starts with the file's header comment, then lists the type's public members (and those of
 its public nested types) with their signatures as written and their /// comments. The pages are
@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / 'lib'
-OUT = ROOT / 'docs/reference'
+OUT = ROOT / 'docs/reference/library'
 WIDTH = 80
 
 # Page order: (file, types documented on the page, page name, one-line description for the index).
@@ -362,10 +362,10 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     for old in OUT.glob('*.md'):
         old.unlink()
-    index = ['---\ntitle: Reference\nindex: 0\n---\n', '# Reference\n',
+    index = ['---\ntitle: Library API\nindex: 0\n---\n', '# Library API\n',
              'One page per type in `lib/`, the library zero-mode programs build on. The pages are generated '
-             'from the source and its `///` comments. For how the pieces fit together, start with the '
-             '[concepts](../concepts/index.html).\n',
+             'from the source and its `///` comments. For how to use these types, start with '
+             '[Memory](../../memory/index.html) and the [guides](../../guides/index.html).\n',
              '| Type | What it is |', '|---|---|']
     for number, (filename, types, slug, summary) in enumerate(PAGES):
         (OUT / f'{slug}.md').write_text(page(number, filename, types, slug), encoding='utf-8')

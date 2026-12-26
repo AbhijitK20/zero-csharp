@@ -1,6 +1,6 @@
 ---
 title: Try the samples in your browser
-index: 2
+index: 4
 ---
 
 # Try the samples in your browser
@@ -15,7 +15,7 @@ Press one of the buttons. The sample runs at once. The page shows the command, w
 the program's source code. To run it again in another way, change the text after the program's name (its
 arguments), or open **Standard input** and change what the program reads, then press **Run**.
 
-If you don't know where to begin, try **Quiz**. It is the program that the [tutorial](../tutorial/index.html)
+If you don't know where to begin, try **Quiz**. It is the program that the [tutorial](tutorial/index.html)
 builds.
 
 <div data-wasm-runner="../wasm/" class="not-prose wasm-runner">
@@ -70,5 +70,5 @@ part that these samples need in one small script, `docs/content/run-wasm.js` in 
 the same way in wasmtime, a program that runs WebAssembly outside a browser.
 
 To build your own program for WebAssembly, see
-[Build for WebAssembly](../how-to/web/build-for-webassembly.html). To build one for your own computer, start with
+[Build for WebAssembly](../platforms/web/build-for-webassembly.html). To build one for your own computer, start with
 [Your first program](install-with-dotnet.html).
