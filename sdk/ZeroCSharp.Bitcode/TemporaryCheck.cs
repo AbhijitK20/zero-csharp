@@ -1449,7 +1449,7 @@ static partial class TemporaryCheck
                     {
                         // A receiver reached through a temporary alias
                         // could still be a list owned by an outer object.
-                        Store(inputs[1], "a list element");
+                        Store(inputs[1], "a list element", inputs[0]);
                         if (!inputs[0].IsAllocation)
                             throw Unknown(method, op, "growth of an outer list");
                         result = default;

@@ -6443,7 +6443,7 @@ test_temporary_database() {
 }
 
 test_temporary_arrays() {
-    local name="temporary arrays and numeric spans" lang project dir opt guard
+    local name="temporary arrays, lists and numeric spans" lang project dir opt guard
     local payload="${NUGET_PACKAGES:-$HOME/.nuget/packages}/zerocsharp.sdk/$VERSION_FOLDER/payload"
     can_build "$name" || return
     for lang in cs fs; do
@@ -6467,6 +6467,12 @@ test_temporary_arrays() {
             for guard in Bits Copy Span; do
                 if ! grep -q "ZERO035: .*[Bb]ad$guard .*after disposal" "$LOG"; then
                     fail "$name" "$lang expected ZERO035 for $guard with Optimize=$opt"; return
+                fi
+            done
+            for guard in 'OuterList .*a list element' 'EitherList .*a list element' 'InnerList .*a list element' \
+                'ListItem .*after disposal' 'ListSave .*saved'; do
+                if ! grep -q "ZERO035: .*[Bb]ad$guard" "$LOG"; then
+                    fail "$name" "$lang expected ZERO035 for bad$guard with Optimize=$opt"; return
                 fi
             done
             if ! grep -q 'ZERO036: .*[Bb]adStrings .*RuntimeHelpers.GetSubArray' "$LOG"; then
