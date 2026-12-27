@@ -32,19 +32,18 @@ namespace System.Text
 
         public override int GetMaxByteCount(int charCount)
         {
-            if (charCount < 0 || charCount >= 0x7FFFFFFF / 4)
-                Environment.FailFast("ArgumentOutOfRangeException: charCount");
+            CheckMax(charCount, 0x7FFFFFFF / 4, Failure.TooManyChars, nameof(charCount));
             return (charCount + 1) * 4;
         }
 
         public override int GetMaxCharCount(int byteCount)
         {
             if (byteCount < 0)
-                Environment.FailFast("ArgumentOutOfRangeException: byteCount");
+                Fail(Failure.Negative, nameof(byteCount));
             return byteCount / 2 + 2;
         }
 
-        internal override int Encode(char* chars, int charCount, byte* bytes, int capacity)
+        internal override int Encode(char* chars, int charCount, byte* bytes, int capacity, int at)
         {
             int written = 0;
             // Counting stops where an int does (see Encoding.Counted).
@@ -61,7 +60,7 @@ namespace System.Text
                     }
                     else
                     {
-                        InvalidChar(c, i);
+                        InvalidChar(c, at + i);
                         c = 0xFFFD;
                     }
                 }
@@ -80,7 +79,7 @@ namespace System.Text
 
         // A value that isn't a code point (a surrogate, or above U+10FFFF),
         // and 1 to 3 bytes left at the end, become U+FFFD.
-        internal override int Decode(byte* bytes, int byteCount, char* chars, int capacity)
+        internal override int Decode(byte* bytes, int byteCount, char* chars, int capacity, int at)
         {
             int written = 0;
             for (int i = 0; i < byteCount; i += 4)
@@ -99,7 +98,7 @@ namespace System.Text
                 }
                 if (c < 0)
                 {
-                    InvalidBytes(bytes + i, i, byteCount - i < 4 ? byteCount - i : 4);
+                    InvalidBytes(bytes + i, at + i, byteCount - i < 4 ? byteCount - i : 4);
                     c = 0xFFFD;
                 }
                 int length = c < 0x10000 ? 1 : 2;

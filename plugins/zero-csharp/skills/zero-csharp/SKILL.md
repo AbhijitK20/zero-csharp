@@ -46,11 +46,16 @@ worker inside a temporary scope can leave it using freed data.
 
 ## Check differences from .NET
 
-- A native throw skips ordinary C# `catch`, intervening `finally` blocks
-  and `using` cleanup. Prefer a result for expected failures. For recovery
-  use `Catch.Run` or `Catch.RunAsync` around one operation and keep cleanup
-  outside it. In F#, `try ... with` works inside `async` and `task`.
-  Use `Catch.result` for synchronous recovery.
+- In an SDK newer than 0.27.0, `try`, `catch`, `finally` and `using` work
+  in native executables and the Zero libraries they use. `ZERO039` marks a
+  refused form: `catch ... when` in C#, a handler in a C# iterator, or
+  `stackalloc` inside `try`. In a loop, catch inside an object scope, so
+  the exception is freed too. `Temporary` scopes refuse a catch.
+- In SDK 0.27.0 and earlier, in native libraries (`NativeLib=Shared`) and
+  with `ZeroExceptionHandling=false`, a throw skips `catch`, `finally` and
+  `using`. Use `Catch.Run` or `Catch.RunAsync` around one operation and
+  keep cleanup after it. In F#, `try ... with` still works inside `async`
+  and `task`, and `Catch.result` returns a `Result`.
 - Native tasks run on cooperative fibers. Use `Task.RunOnThread` for a
   blocking call and `Parallel.For` for CPU work on supported targets.
   Give each thread its own arenas and mutable collections.
@@ -61,7 +66,8 @@ worker inside a temporary scope can leave it using freed data.
 - Verify unfamiliar APIs against a matching checkout of
   [zero-csharp](https://github.com/OnurGumus/zero-csharp). Look in `samples/`,
   `sdk/test/fixtures/`, `lib/` and `zerocore/`. For a released version use
-  its `sdk-v<version>` tag. A newer branch or the
+  its `sdk-v<version>` tag; its guides may be in other folders of `docs/`, so
+  look for a guide by its file name. A newer branch or the
   [published docs](https://onurgumus.github.io/zero-csharp/) can describe
   features absent from the user's package.
 

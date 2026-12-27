@@ -39,7 +39,7 @@ let ask i a b =
 let check length a b =
     let answer = ReadOnlySpan<char>(buffer, 0, length)
     let mutable value = 0L
-    if Str.TryParse(answer.Trim(), &value) && value = int64 (a + b) then
+    if Int64.TryParse(answer.Trim(), &value) && value = int64 (a + b) then
         printfn "right"
         true
     else
@@ -59,5 +59,7 @@ let rec quiz i right asked =
             quiz (i + 1) (right + gained) (asked + 1)
 // docs:end
 
+// docs:score
 let right, asked = quiz 1 0 0
 printfn "%d of %d right" right asked
+// docs:end

@@ -22,6 +22,10 @@ namespace TimersSample;
 
 public static class Program
 {
+#if UEFI
+    [System.Runtime.InteropServices.DllImport("libc")]
+    static safe extern ulong uefi_counter_frequency();
+#endif
     static int s_failures;
     static int s_sectionChecks;
     static int s_sectionFailures;
@@ -247,14 +251,19 @@ public static class Program
 
             // Ticks at 100, 200 and 300 ms pass unwaited for: the first wait
             // returns at once, the next at the tick at 400 ms.
+            long before = Clock.Monotonic;
             periodic.Period = TimeSpan.FromMilliseconds(100);
+            long after = Clock.Monotonic;
             Fiber.Sleep(350);
+            // A busy computer can wake this late, so count the ticks that
+            // have passed. The second wait must end at a later one. .NET's
+            // own timer can tick a little early, or report a tick late.
+            long passed = (Milliseconds(after) - 40) / 100;
             start = Clock.Monotonic;
             periodic.WaitForNextTick();
             Check("missed ticks: at once", Milliseconds(start) < 40);
-            start = Clock.Monotonic;
             periodic.WaitForNextTick();
-            Check("missed ticks: counted once", Milliseconds(start) >= 10);
+            Check("missed ticks: counted once", passed >= 3 && Milliseconds(before) >= (passed + 1) * 100 - 20);
             periodic.Dispose();
             Check("disposed", !periodic.WaitForNextTick());
             End("Periodic");
@@ -310,7 +319,15 @@ public static class Program
             long start = time.GetTimestamp();
             Fiber.Sleep(20);
             TimeSpan elapsed = time.GetElapsedTime(start);
-            Check("elapsed", elapsed.TotalMilliseconds >= 19 && elapsed.TotalMilliseconds < 5000);
+            bool onTime = elapsed.TotalMilliseconds >= 19 && elapsed.TotalMilliseconds < 5000;
+            if (!onTime)
+            {
+                Out.Line($"  slept 20 ms, measured {elapsed.Ticks} ticks (100 ns each)");
+#if UEFI
+                Out.Line($"  UEFI counter frequency {uefi_counter_frequency()} Hz");
+#endif
+            }
+            Check("elapsed", onTime);
             Check("now", time.GetUtcNow().Year >= 2024);
             int fired = 0;
             ITimer once = time.CreateTimer(_ => fired++, null,
@@ -439,6 +456,9 @@ public static class Program
         // Stopped and started again by another fiber while its handler
         // sleeps: the timer goes on from the same fiber once the handler
         // returns, so two calls of its handlers still never overlap.
+        // The lock is for .NET's own timers (--bcl-types), which two threads
+        // mustn't use at once: a Stop during a Start can leave the timer
+        // running for good, and Fiber.Run waits for it.
         {
             var timer = new Timer(10);
             var counts = new int[3]; // inside now, most inside at once, ticks
@@ -454,10 +474,18 @@ public static class Program
                     Fiber.Sleep(100);
                 Interlocked.Decrement(ref counts[0]);
                 if (tick >= 3)
-                    timer.Stop();
+                    lock (timer) timer.Stop();
             };
             timer.Start();
-            Fiber.Spawn(timer, static t => { Fiber.Sleep(40); t.Stop(); t.Start(); });
+            Fiber.Spawn(timer, static t =>
+            {
+                Fiber.Sleep(40);
+                lock (t)
+                {
+                    t.Stop();
+                    t.Start();
+                }
+            });
             Fiber.Run();
             // Done by now; with .NET's own timers (dotnet/test.sh
             // --bcl-types) the handler runs on a pool thread.

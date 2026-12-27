@@ -70,6 +70,7 @@ using System.Threading;
 [assembly: InternalsVisibleTo("FSharp.Control")]
 [assembly: InternalsVisibleTo("ZeroCSharp.Pipelines")]
 [assembly: InternalsVisibleTo("ZeroCSharp.Http")]
+[assembly: InternalsVisibleTo("ZeroCSharp.DependencyInjection")]
 
 public partial struct Arena
 {
@@ -105,6 +106,7 @@ public partial struct Arena
         public bool PerAllocation; // Overruns or Underruns: one block per allocation
         public bool Underruns;     // guard before the data instead of after it
         public bool Watched;       // on the leak report's list: Restore and Reset tell its growth watch
+        public bool Pooled;        // TemporaryPool's
         public nuint Used;         // bytes handed out, padding excluded
         public nuint Capacity;     // sum of all block sizes
         public nuint PeakUsed;     // the highest Used and Capacity so far;
@@ -290,14 +292,16 @@ public partial struct Arena
             Volatile.Write(ref BuildGuards.s_state, 2);
         }
         while (Volatile.Read(ref BuildGuards.s_state) != 2)
-        {
-            // another thread is applying it: mmap, sigaction
+            LetOthersRun(); // another thread is applying it: mmap, sigaction
+    }
+
+    static void LetOthersRun()
+    {
 #if ZERO_DOTNET
-            Thread.Yield();
+        Thread.Yield();
 #else
-            sched_yield();
+        sched_yield();
 #endif
-        }
     }
 
 #if !ZERO_DOTNET
@@ -805,6 +809,11 @@ public partial struct Arena
                 if (!TryPaddedSize(size, align, out nuint needed))
                     return OutOfMemory(state);
 
+                // EndBlock can leave only a small part of maxCapacity.
+                // Count the actual padding for a page-aligned end.
+                if (Guarded(state) && align <= s_guardPage && size != 0)
+                    needed = GuardedBlockSize(needed, align);
+
                 nuint normal = NextNormalSize(state);
                 // Under a limit, a normal block shrinks to what is left, so
                 // the request fails only if it doesn't fit in that.
@@ -1143,13 +1152,11 @@ public partial struct Arena
     /// <safety>
     /// The objects die with the arena (Reset, Restore, Destroy), so no
     /// reference to one may be kept past that: not in a static field, not in an
-    /// object from outside the scope. That includes what the compiler keeps
-    /// for you: in C#, a lambda that captures nothing is created the first
-    /// time it runs and then cached in a static field. If that happens first
-    /// inside the scope, the cache points into the arena. Run such code once
-    /// before opening the scope. (Static constructors are no concern: what
-    /// one creates is allocated outside every scope, so F#'s cached lambdas,
-    /// made by static constructors, are too.) With Arena.DebugChecks on when the
+    /// object from outside the scope. (What the compiler keeps for you is no
+    /// concern: a C# lambda that captures nothing is made the first time it
+    /// runs and cached in a static field, and the build sends it to the heap.
+    /// Nor are static constructors: what one creates is allocated outside
+    /// every scope, F#'s cached lambdas included.) With Arena.DebugChecks on when the
     /// arena was created, Reset, Restore and Destroy check every static field
     /// and stop the program if one points into the memory they are about to
     /// free. Statics pointing into memory that stays are fine: an object kept
@@ -1190,7 +1197,18 @@ public partial struct Arena
             _state->BeforeFree = &CheckObjectsBeforeFree;
             scope.Record = ScopeRecords.Take(frames);
             scope.Generation = scope.Record->Generation;
+#if !ZERO_DOTNET
+            System.Runtime.CompilerCache.ScopeOpened();
+#endif
             System.Runtime.ObjectAllocator.Get(out scope.PreviousAllocate, out scope.PreviousContext);
+#if ZERO_SDK
+            scope.Record->State = _state;
+            scope.Record->Parent = new AllocatorSetting
+            {
+                Allocate = scope.PreviousAllocate, Context = scope.PreviousContext
+            };
+            scope.Record->Opened = System.Runtime.ObjectAllocator.Snapshot.Open();
+#endif
             System.Runtime.ObjectAllocator.Set(&AllocateObject, _state);
         }
         return scope;
@@ -1217,8 +1235,7 @@ public partial struct Arena
     /// <safety>
     /// AllocateObjectsHere's rules and OpenScope's together: no reference to
     /// anything created inside may outlive the block (not in a static field,
-    /// not in an object or closure from outside, not a C# lambda run
-    /// for the first time inside), and no collection created
+    /// not in an object or closure from outside), and no collection created
     /// before the scope may grow inside it. Async work started inside (an
     /// async method that awaits, Task.Delay, Task.Run) must be awaited before
     /// the block ends: the library keeps it on a queue until it runs.
@@ -1368,6 +1385,11 @@ public partial struct Arena
         internal ScopeRecord* Next;  // on the free list
         internal Catch.Ticket Ticket; // its place on a Catch.Run's list, if any
         internal uint Generation;
+#if ZERO_SDK
+        internal void* State;
+        internal AllocatorSetting Parent;
+        internal ulong Opened;
+#endif
     }
 
     // In a class of its own, so programs without object scopes don't lay out
@@ -1375,10 +1397,76 @@ public partial struct Arena
     internal static class ScopeRecords
     {
         // The records not in use, every thread's: a list changed only by
-        // atomic swaps, so a thread (or an interrupt handler) never waits
-        // for another. Taking empties it and puts back the rest, so no record
+        // atomic swaps. Taking empties it and puts back the rest, so no record
         // can be taken twice.
         static nint s_free;
+
+        // The first record of the list, or null if it's empty now.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static ScopeRecord* Pop()
+        {
+            unsafe
+            {
+                // SAFETY: records are never freed; a list taken with Exchange
+                // is this thread's alone until it's put back.
+                ScopeRecord* record = (ScopeRecord*)System.Threading.Interlocked.Exchange(ref s_free, 0);
+#if ZERO_TEST_HOOKS
+                if (ArenaTestHooks.ScopeListTaken != null)
+                    ArenaTestHooks.ScopeListTaken();
+#endif
+                if (record != null)
+                {
+                    ScopeRecord* rest = record->Next;
+                    // Usually still empty, and the rest goes back as it is.
+                    if (rest != null && System.Threading.Interlocked.CompareExchange(ref s_free, (nint)rest, 0) != 0)
+                    {
+                        ScopeRecord* last = rest;
+                        while (last->Next != null)
+                            last = last->Next;
+                        Push(rest, last);
+                    }
+                }
+                return record;
+            }
+        }
+
+        // For the targets with threads. While one takes, the others find the
+        // list empty. Making a record each time that happens would leave the
+        // list longer and longer, and slower to put back. So they look again.
+        static class Shared
+        {
+            // The low half counts the threads taking now, the high half those
+            // that are done.
+            static int s_takers;
+            const int Done = 0x10000;
+
+            internal static ScopeRecord* Pop()
+            {
+                for (int tries = 0; ; tries++)
+                {
+                    int before = System.Threading.Interlocked.Increment(ref s_takers);
+                    ScopeRecord* record = ScopeRecords.Pop();
+                    int after = System.Threading.Interlocked.Add(ref s_takers, Done - 1);
+                    // No other thread was taking at any time since before: the
+                    // list has none. The tries are bounded, as the other
+                    // thread may be stopped, or this be a signal handler that
+                    // interrupted it.
+                    if (record != null || tries == 1000
+                        || ((ushort)before == 1 && after == unchecked(before + (Done - 1))))
+                        return record;
+#if ZERO_TEST_HOOKS
+                    unsafe
+                    {
+                        // SAFETY: a test's static method
+                        if (ArenaTestHooks.ScopeListBusy != null)
+                            ArenaTestHooks.ScopeListBusy();
+                    }
+#endif
+                    if (tries > 50)
+                        LetOthersRun();
+                }
+            }
+        }
 
         [System.Runtime.InteropServices.DllImport("libc")] static unsafe extern void* calloc(nuint count, nuint size);
 
@@ -1388,22 +1476,13 @@ public partial struct Arena
         {
             unsafe
             {
-                // SAFETY: records are never freed; a list taken with Exchange
-                // is this thread's alone until it's put back.
-                ScopeRecord* record = (ScopeRecord*)System.Threading.Interlocked.Exchange(ref s_free, 0);
-                if (record != null)
+                // SAFETY: the record is this scope's until Close.
+                ScopeRecord* record = ThreadsChecked ? Shared.Pop() : Pop();
+                if (record == null)
                 {
-                    ScopeRecord* rest = record->Next;
-                    if (rest != null)
-                    {
-                        ScopeRecord* last = rest;
-                        while (last->Next != null)
-                            last = last->Next;
-                        Push(rest, last);
-                    }
-                }
-                else
-                {
+#if ZERO_TEST_HOOKS
+                    System.Threading.Interlocked.Increment(ref ArenaTestHooks.ScopeRecordsMade);
+#endif
                     // Bookkeeping, as Catch.Run's records are: straight from
                     // the C library, not counted as objects.
                     record = (ScopeRecord*)calloc(1, (nuint)sizeof(ScopeRecord));
@@ -1411,7 +1490,14 @@ public partial struct Arena
                         Environment.FailFast("Arena.AllocateObjectsHere: out of memory");
                 }
                 record->Next = null;
+#if ZERO_CHECKED_TEMPORARY && !ZERO_DOTNET
+                // The SDK has local handlers and temporary scopes. A
+                // scope must retire on the mark that owns its storage.
+                Catch.EnsureScopeTracker();
+                record->Ticket = Catch.Tracker.s_instance?.TrackScope((nint)record, &Abandoned) ?? default;
+#else
                 record->Ticket = Catch.Opened((nint)record, &Abandoned);
+#endif
 #if !ZERO_DOTNET
                 if (System.Runtime.LeakReport.Enabled && frames > 0)
                     System.Runtime.LeakReport.Add(record, System.Runtime.LeakReport.Scope, 0, null, frames);
@@ -1452,6 +1538,10 @@ public partial struct Arena
                 // SAFETY: as in Take. Off its Catch.Run's list first, so no
                 // throw gives it back too.
                 Catch.Closing(record->Ticket);
+#if ZERO_SDK
+                System.Runtime.ObjectAllocator.Snapshot.Close(record->Opened, &AllocateObject,
+                    record->State, record->Parent.Allocate, record->Parent.Context);
+#endif
                 record->Generation = generation + 1;
 #if !ZERO_DOTNET
                 if (System.Runtime.LeakReport.Enabled)
@@ -1488,6 +1578,23 @@ public partial struct Arena
     {
         internal delegate*<void*, nuint, void*> Allocate;
         internal void* Context;
+    }
+
+    // The arena objects made under setting go to, or default.
+    internal static Arena Of(AllocatorSetting setting)
+    {
+        unsafe
+        {
+            // SAFETY: AllocateObject's context is an arena's state.
+            delegate*<void*, nuint, void*> inArena = &AllocateObject;
+            return setting.Allocate == inArena ? new Arena { _state = (State*)setting.Context } : default;
+        }
+    }
+
+    // Whether objects made under setting go to this arena.
+    internal readonly bool Allocates(AllocatorSetting setting)
+    {
+        unsafe { return setting.Context == _state; } // SAFETY: compared only
     }
 
     internal static AllocatorSetting CurrentAllocator()
@@ -1781,6 +1888,20 @@ public partial struct Arena
                 if (current == state)
                     Fail(state, name + ": the arena is in use by an object scope that is still open on this thread");
             }
+#if ZERO_SDK
+            // A finally can rewind this arena before the enclosing catch
+            // runs. A tracked LockOwner can be inside the discarded tail.
+            if (Catch.ReleaseLocksIn != null)
+            {
+                Block* first = mark == null ? state->First : (Block*)mark->Block;
+                for (Block* b = first; b != null; b = b->Next)
+                {
+                    byte* low = mark != null && b == first ? mark->Ptr : b->Start;
+                    byte* high = b == state->Current ? state->Ptr : b->End;
+                    if (low < high) Catch.ReleaseLocksIn(low, high);
+                }
+            }
+#endif
             if (!state->Poison)
                 return;
 #if !ZERO_DOTNET
@@ -1797,8 +1918,8 @@ public partial struct Arena
                 byte* end = block == state->Current ? state->Ptr : block->End;
                 if (start < end && System.Runtime.ObjectAllocator.StaticsReferInto(start, end))
                     // FailFast keeps 255 bytes: keep this short.
-                    Fail(state, name + ": a static field points at an object it is about to free: a lambda that captures "
-                        + "nothing first run in an object scope (run it once before), or a cache filled there (make it in ObjectAllocator.Lasting()).");
+                    Fail(state, name + ": a static field points at an object it is about to free, such as "
+                        + "a cache filled in an object scope (make it in ObjectAllocator.Lasting()).");
 #if !ZERO_DOTNET
                 string? local = start < end ? System.Runtime.ObjectAllocator.FlowReferInto(start, end) : null;
                 if (local != null)
@@ -2406,8 +2527,8 @@ public partial struct Arena
         internal static int s_set;
     }
 
-    // Whether DebugChecks looks for two threads at once: only on 64-bit
-    // targets, which are the ones with threads (Linux, macOS, Windows,
+    // Whether DebugChecks looks for two threads at once, and ScopeRecords
+    // expects them: only on 64-bit targets, which are the ones with threads (Linux, macOS, Windows,
     // Android, iOS). Everywhere else (WebAssembly, DOS, UEFI,
     // microcontrollers, the C64) there is one thread, fibers taking turns on
     // it, and this is a constant false: the checks compile to nothing.

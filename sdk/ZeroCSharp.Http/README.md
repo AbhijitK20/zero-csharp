@@ -48,7 +48,9 @@ The native client follows up to 50 redirects by default. Set
 `AllowAutoRedirect` to `false` before the first send. A missing, invalid
 or repeated `Location`, an HTTPS-to-HTTP downgrade, or reaching the
 limit returns the current response. Relative locations resolve against
-the previous hop. The original request stays unchanged.
+the previous hop. As in .NET, a `%` without two hexadecimal digits after it
+is sent as `%25`. An escaped slash such as `%2F` stays escaped. The original
+request stays unchanged.
 
 For 300, 301 and 302 a POST becomes a GET. For 303 every method except
 GET and HEAD becomes a GET. A 307 or 308 preserves the method and body.
@@ -74,6 +76,9 @@ including the DNS wait, TCP connection, TLS handshake and buffered response.
 Cancellation or timeout ends that exchange and closes its socket. With
 `ResponseHeadersRead` or `GetStreamAsync` the send ends at the headers.
 Pass a token to each `ReadAsync` to cancel subsequent body reads.
+If you pass the response content to another request, the new request's
+token and deadline also cover buffering that content. Canceling a pending
+read closes the source connection.
 
 On a WebAssembly page, an already canceled token skips Fetch. While Fetch
 has suspended the module, only the browser timeout can interrupt the request.
@@ -170,6 +175,14 @@ and the joined data of each event are each limited to 16 MiB of UTF-8.
 To reconnect, use `parser.ReconnectionInterval` and send a nonempty
 `parser.LastEventId` in the next request's `Last-Event-ID` header.
 
+For a long feed in native Zero, pass a successful response from
+`client.Get(url, HttpCompletionOption.ResponseHeadersRead)` to
+`new SseReader(reply)`. Keep the reply open. Call `reader.Read()` inside
+a fresh `Temporary.Open()` scope per event and finish using the item there.
+Null `Data` marks the end of the feed. Empty data is a valid event.
+For cancellation use `reader.ReadAsync(token)` outside a temporary scope.
+Use `SseParser` for async enumeration or custom decoding.
+
 ## WebSocket client
 
 Use `System.Net.WebSockets.ClientWebSocket` to open a dedicated connection
@@ -182,6 +195,13 @@ host name checks. The `ws://` scheme uses plain TCP.
     byte[] text = Encoding.UTF8.GetBytes("hello");
     await socket.SendAsync(text, WebSocketMessageType.Text, true, token);
     await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", token);
+
+For a single text request and reply, use
+`ClientWebSocket.ExchangeText(url, message, maxReplyBytes, millisecondsTimeout)`.
+It waits synchronously, joins the socket tasks and closes the connection.
+Pass a nonnegative byte limit below `int.MaxValue` and a positive timeout.
+In a `Temporary.Open()` scope, consume the reply before the scope ends.
+Use `Catch.Run` inside that scope to recover from errors.
 
 For a service with subprotocols, call `socket.Options.AddSubProtocol` once
 per name in preference order before connecting. Names must be unique HTTP

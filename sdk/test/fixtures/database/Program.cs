@@ -10,6 +10,37 @@ using Provider = Microsoft.Data.Sqlite.SqliteConnection;
 
 static class Program
 {
+#if !POSTGRES && !REFERENCE
+    // Use a real scalar query for begin, then fail before rollback
+    // reaches the engine, so no provider can detach the transaction.
+    sealed class BrokenRollback(Provider inner) : DbConnection("test")
+    {
+        bool started;
+        protected override void OpenCore() { }
+        protected override void CloseCore() { }
+        protected override IsolationLevel Normalize(IsolationLevel level) => level;
+        protected override string BeginSql(IsolationLevel level) => "SELECT 1";
+        protected override DbCommand CreateDbCommand()
+        {
+            if (started) throw new DbException("rollback failed");
+            started = true;
+            return inner.CreateCommand();
+        }
+    }
+
+    static void CheckRollbackFailure(Provider inner)
+    {
+        using var db = new BrokenRollback(inner);
+        db.Open();
+        var tx = db.BeginTransaction();
+        var error = Catch.Run(tx.Dispose);
+        Check(error is DbException && error.Message == "rollback failed", "rollback error");
+        Check(tx.Connection == null && db.State == ConnectionState.Closed,
+            "failed disposal left the transaction attached");
+        tx.Dispose();
+    }
+#endif
+
     static void Check(bool ok, string what)
     {
         if (!ok) throw new Exception(what);
@@ -93,6 +124,11 @@ static class Program
         using var cmd = db.CreateCommand();
         cmd.CommandText = "SELECT 'one' UNION ALL SELECT 'two'";
         using var reader = cmd.ExecuteReader();
+        Check(CountMatches(reader) == 1, "UTF-8 example");
+    }
+
+    static int CountMatches(DbDataReader reader)
+    {
         // docs:copy-utf8
         Span<byte> buffer = stackalloc byte[256];
         int matches = 0;
@@ -104,11 +140,12 @@ static class Program
             if (size > 0 && buffer[0] == (byte)'o') matches++;
         }
         // docs:end
-        Check(matches == 1, "UTF-8 example");
+        return matches;
     }
 
     static void ReadBuffers(Provider db)
     {
+        Span<byte> buffer = stackalloc byte[2];
         using var cmd = db.CreateCommand();
 #if POSTGRES
         cmd.CommandText = "SELECT 'é'::text, decode('00ff','hex'), ''::text, " +
@@ -122,7 +159,6 @@ static class Program
         using var reader = cmd.ExecuteReader();
         Check(Catch.Run(() => reader.TryCopyUtf8(0, default, out _))
             is InvalidOperationException, "before read");
-        Span<byte> buffer = stackalloc byte[2];
         long before = GC.GetTotalAllocatedBytes();
         int rows = 0;
         while (reader.Read())
@@ -209,6 +245,9 @@ static class Program
         using var other = new Provider(source);
         await db.OpenAsync();
         other.Open();
+#if !POSTGRES && !REFERENCE
+        CheckRollbackFailure(db);
+#endif
 #if !REFERENCE
         ParameterLifetime(db);
         CopyExample(db);

@@ -2,16 +2,24 @@
 
 Run these commands from the repository root. The regular proof job uses the
 version in `scripts/prove/.config/dotnet-tools.json`. The host job also runs
-the array `MustThrow` specs by name and requires a proof at both widths.
-These exception checks, mutation tests and ownership checks use the global
+`MustThrow` and `ConcurrentProve` specs by name and requires a proof at both widths.
+These checks, mutation tests and ownership checks use the global
 DotNetProve 0.1.8 executable. Set `DOTNET_PROVE` to select a different executable.
 
 ```sh
 scripts/prove/check.sh InboxFairness
 PROVE_VARIANTS=host scripts/prove/check.sh ReverseTypedRejectsNull
+PROVE_VARIANTS=host scripts/prove/check.sh ImmutableInitializeOnce
+PROVE_VARIANTS=host scripts/prove/check.sh ImmutableUpdateRetry
 python3 scripts/prove/mutate.py InboxState::CanSpin
 python3 scripts/prove/ownership/check.py
 ```
+
+The immutable update models use integer IDs for snapshot identity. The
+prover checks all interleavings of two writers under sequential consistency.
+Each writer publishes at most once, so a single retry covers a lost race.
+The models leave reference storage, weaker memory ordering and additional
+writers to runtime testing.
 
 Omit the method from `mutate.py` to run the same set as the host CI job.
 Each selected implementation needs at least one mutation and a direct
@@ -42,7 +50,7 @@ domain. Prove accepted contracts again with discovery off.
 ## Ownership checks
 
 The C# and F# examples use the public attributes from [lib/Ownership.cs](../../lib/Ownership.cs).
-See [Check ownership and borrowing](../../docs/how-to/memory/check-ownership.md).
+See [Check ownership and borrowing](../../docs/errors/prove/check-ownership.md).
 The host CI job checks both native integer widths. Each positive case must prove
 and each deliberate mistake must produce its specific ownership diagnostic.
 These checks cover moves, borrows and scope disposal. Bounds, exceptions

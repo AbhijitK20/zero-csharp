@@ -1,4 +1,4 @@
-// Use one [temporary scope](../how-to/memory/temporary-scopes.html) per
+// Use one [temporary scope](../../memory/temporary/temporary-scopes.html) per
 // synchronous round. Use AsyncHandler for a round that suspends.
 // The native Zero SDK checks these calls during the
 // build. The signatures below show that SDK surface. In direct native
@@ -12,7 +12,7 @@
 using System;
 using System.Threading;
 
-/// <summary>Short-lived work with storage supplied by Zero.</summary>
+/// <summary>Short-lived work with pooled or caller-owned storage.</summary>
 public static partial class Temporary
 {
 #if ZERO_CHECKED_TEMPORARY
@@ -51,6 +51,35 @@ public static partial class Temporary
 #endif
     }
 
+    /// <summary>
+    /// Use an existing arena for one synchronous round. On disposal, restore
+    /// the previous allocator and reclaim only allocations made since entry.
+    /// The caller keeps the arena. On .NET the GC owns object allocations.
+    /// </summary>
+    /// <safety>
+    /// Open's lifetime rules apply. Keep the arena alive and exclusive to
+    /// this round. Do not reset it, share it with another fiber or task, or
+    /// grow collections that already use it while the round is open.
+    /// </safety>
+    public static
+#if !ZERO_CHECKED_TEMPORARY && !ZERO_DOTNET
+        unsafe
+#endif
+        Scope Open(Arena arena)
+    {
+#if ZERO_CHECKED_TEMPORARY && !ZERO_DOTNET
+        if (!CheckedBuild)
+            Environment.FailFast("Temporary.Open requires the Zero SDK lifetime check");
+#endif
+        if (!arena.IsCreated)
+            throw new ArgumentException("The arena was not created.", nameof(arena));
+#if ZERO_DOTNET
+        return default;
+#else
+        return new Scope(arena, arena.Save());
+#endif
+    }
+
     /// <summary>One synchronous round. Copies share the same lifetime.</summary>
     public ref struct Scope : IDisposable
     {
@@ -59,13 +88,23 @@ public static partial class Temporary
         readonly Catch.Ticket _ticket;
         Arena.ObjectScope _objects;
 
-        internal Scope(Arena memory)
+        internal Scope(Arena memory, Arena.Mark mark = default)
         {
             _memory = memory;
-            _ticket = Catch.Tracker.s_instance?.TrackTemporary(memory) ?? default;
-            // SAFETY: The SDK checks the body. Raw callers opt into unsafe. The ticket
-            // handles throws that bypass Dispose in zero mode.
-            unsafe { _objects = memory.AllocateObjectsHere(); }
+            // Save precedes the cleanup ticket, which lives in the round too.
+            // Only a caller-owned arena has a mark. Its ordinary object scope
+            // rewinds that mark instead of returning the arena to the pool.
+#if ZERO_CHECKED_TEMPORARY
+            Catch.EnsureScopeTracker();
+#endif
+            _ticket = Catch.Tracker.s_instance?.TrackTemporary(memory, mark) ?? default;
+            unsafe
+            {
+                // SAFETY: the SDK checks the body. Raw callers opt into unsafe.
+                _objects = memory.AllocateObjectsHere();
+                _objects.Mark = mark;
+                _objects.FreeOnDispose = mark.Owner != null;
+            }
         }
 
         internal readonly T CopyResult<T>(T value) where T : class
@@ -102,9 +141,10 @@ public static partial class Temporary
                 if (Arena.CurrentAllocator().Context != _objects.State)
                     Environment.FailFast("Temporary.Open: close the innermost scope first");
             }
-            _objects.Dispose();
             Catch.Closing(_ticket);
-            Arena.TemporaryPool.Return(_memory);
+            _objects.Dispose();
+            if (!_objects.FreeOnDispose)
+                Arena.TemporaryPool.Return(_memory);
 #endif
         }
     }
@@ -211,8 +251,16 @@ public partial struct Arena
             created = true;
             Arena memory = Create(getpagesize() <= 1024 ? 512u : 16384u,
                 "temporary", throwOnOutOfMemory: true);
+            unsafe { memory._state->Pooled = true; } // SAFETY: just created
             KeptForGood(memory);
             return memory;
+        }
+
+        // Whether memory is one of the pool's: what is in it goes when its
+        // user is done. (A program may call an arena "temporary", too.)
+        internal static bool Owns(Arena memory)
+        {
+            unsafe { return memory._state != null && memory._state->Pooled; } // SAFETY: a live arena's state
         }
 
         internal static Arena Take()
@@ -269,7 +317,10 @@ public static partial class Catch
     struct TemporaryCleanup
     {
         internal Arena Memory;
+        internal Arena.Mark Mark;
         internal Arena.AllocatorSetting Parent;
+        internal nint Before; // an Action in Memory, or 0 (Catch.CloseScopes)
+        internal bool Scope;  // dependency injection's
     }
 
     struct Promotion
@@ -284,31 +335,70 @@ public static partial class Catch
             static (ref Promotion p) => p.Error = p.Source.CopyOut(p.Error);
     }
 
-    internal static Exception PromoteTemporary(Arena memory, Exception error)
+    // For the memory of a dependency injection scope. The class apart, so
+    // that programs without one don't have CopyOutError.
+    static class PromoteMending
+    {
+        internal static readonly CatchAction<Promotion> Copy =
+            static (ref Promotion p) => p.Error = p.Source.CopyOutError(p.Error);
+    }
+
+    internal static Exception PromoteTemporary(Arena memory, Exception error) =>
+        PromoteBy(Promote.Copy, memory, error);
+
+    internal static Exception PromoteFromScope(Arena memory, Exception error) =>
+        PromoteBy(PromoteMending.Copy, memory, error);
+
+    static Exception PromoteBy(CatchAction<Promotion> copy, Arena memory, Exception error)
     {
         var promotion = new Promotion { Source = memory, Error = error };
         // A bounded parent can run out of space. Still finish closing
         // every ticket on the original mark if the copy throws.
-        return Run(ref promotion, Promote.Copy) ?? promotion.Error;
+        return Run(ref promotion, copy) ?? promotion.Error;
     }
 
-    static unsafe Exception? CloseTemporary(nint value, Exception? error, bool inner)
+    static unsafe Exception? CloseTemporary(nint value, Exception? error, System.Runtime.CatchFrame* mark)
     {
         TemporaryCleanup cleanup;
-        // SAFETY: the ticket owns this round until Return below.
-        unsafe { cleanup = *(TemporaryCleanup*)value; }
+        // SAFETY: copy the ticket before rewinding the storage that holds it.
+        bool borrowed, inner;
+        unsafe
+        {
+            cleanup = *(TemporaryCleanup*)value;
+            borrowed = cleanup.Mark.Owner != null;
+            inner = mark->Kind == System.Runtime.CatchKind.Cleanup;
+        }
         if (error != null)
         {
             var current = Arena.CurrentAllocator();
-            Arena.SetAllocator(cleanup.Parent);
-            error = PromoteTemporary(cleanup.Memory, error);
-            // Public Catch.Run already restored its entry allocator.
-            // An inner mark still has the abandoned factory's allocator.
+            // If the caller also allocates in this arena, copying into the
+            // parent would put the exception on the wrong side of the mark.
+            bool same;
+            unsafe { same = borrowed && cleanup.Parent.Context == cleanup.Mark.Owner; }
+            // Rounds nest, but a dependency injection scope can outlive the
+            // one it was opened in. Only the allocator from before the mark
+            // is sure then: the current one, except in a factory cleanup.
+            if (!cleanup.Scope)
+                Arena.SetAllocator(same ? default : cleanup.Parent);
+            else if (inner)
+                unsafe { mark->Home.Use(); } // SAFETY: the caller's mark, set by who made it
+            if (cleanup.Scope)
+                unsafe { error = s_promoteFromScope(cleanup.Memory, error); } // SAFETY: set by ClosesScope
+            else
+                error = PromoteTemporary(cleanup.Memory, error);
+            // Public Run and native regions restored the entry allocator.
+            // A factory cleanup may still have a nested temporary allocator.
             // Leave each parent active as its child is reclaimed.
-            if (!inner)
-                Arena.SetAllocator(current);
+            if (!inner || same || cleanup.Scope)
+                Arena.SetAllocator(inner && !cleanup.Scope ? cleanup.Parent : current);
         }
-        Arena.TemporaryPool.Return(cleanup.Memory);
+        if (borrowed)
+        {
+            // SAFETY: the exception has been copied and the round has ended.
+            unsafe { cleanup.Memory.Restore(cleanup.Mark); }
+        }
+        else
+            Arena.TemporaryPool.Return(cleanup.Memory);
         return error;
     }
 }

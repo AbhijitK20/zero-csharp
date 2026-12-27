@@ -100,6 +100,23 @@ public static class Program
         return text.ToString();
     }
 
+    // docs:free
+    static int CountItems(Arena work, XmlSerializer orders, string xml)
+    {
+        Arena.ObjectScope scope;
+        // SAFETY: only the number leaves the block.
+        unsafe { scope = work.OpenObjectScope(); }
+        using (scope)
+        {
+            var order = (Order)orders.Deserialize(new StringReader(xml))!;
+            int count = 0;
+            foreach (Line line in order.Lines)
+                count += line.Qty;
+            return count;
+        }   // the order, its lines and the reader are freed here
+    }
+    // docs:end
+
     // Zero mode's types have no names: the ones the errors here can be.
     static string Name(Exception e) => e switch
     {
@@ -144,6 +161,12 @@ public static class Program
         // docs:end
         Console.WriteLine($"{(int)back.Status} {back.Lines[1].Description} {back.Tags!.Length} {back.Discount.HasValue}");
 
+        // docs:free-use
+        Arena work = Arena.Create(32 * 1024);
+        int items = CountItems(work, serializer, text.ToString());
+        Console.WriteLine($"{items} items");
+        // docs:end
+
         // docs:namespaces
         var namespaces = new XmlSerializerNamespaces();
         namespaces.Add("s", "urn:shop");
@@ -178,7 +201,12 @@ public static class Program
         // A stream, as UTF-8.
         var stream = new MemoryStream();
         serializer.Serialize(stream, order);
-        Console.WriteLine($"{stream.Length} bytes, starting {(char)stream.ToArray()[0]}{(char)stream.ToArray()[1]}");
+        // Without the "\r" of .NET's line ends on Windows.
+        long length = stream.Length;
+        foreach (byte b in stream.ToArray())
+            if (b == '\r')
+                length--;
+        Console.WriteLine($"{length} bytes, starting {(char)stream.ToArray()[0]}{(char)stream.ToArray()[1]}");
         stream.Position = 0;
         Console.WriteLine(((Order)serializer.Deserialize(stream)!).Lines[0].Sku);
 

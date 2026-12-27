@@ -18,6 +18,11 @@ vector-type|Specified type is not supported
 span-slice|Span: slice out of range
 copy-too-short|ReadOnlySpan: destination too short
 hooks-catch-record|Catch.Run: out of memory tracking cleanup
+hooks-fiber-poll-error|Fiber.Run: poll failed on a worker completion pipe
+hooks-fiber-woken-twice|Fiber: fiber 1 was put on the run queue while on the run queue
+hooks-fiber-woken-asleep|Fiber: fiber 1 was put on the run queue while on the list of sleepers
+hooks-fiber-woken-running|Fiber: fiber 1 was woken while running
+hooks-fiber-ended-waiting|Fiber: fiber 1 ended while on a channel's waiters
 out-of-memory|Arena "small":|Arena: out of memory
 arena-limit|Arena "budget":|Arena: out of memory (it reached its maxCapacity)
 copy-out-root-outside|Arena.CopyOut: the value lives outside the arena but holds objects from it; make it in the arena too
@@ -25,8 +30,6 @@ copy-out-heap-list|Arena.CopyOut: the value lives outside the arena but holds ob
 temporary-order|Temporary.Open: close the innermost scope first
 copy-out-same-arena|Arena.CopyOut: objects are being allocated in this arena; open AllocateObjectsHere on another one first
 buffer-full|Arena "buffer":|Arena: out of memory (its buffer is full)
-lambda-in-scope|Arena "frame":|Arena.Reset: a static field points at an object it is about to free
-lambda-in-open-scope|Arena "frame":|Arena.Restore: a static field points at an object it is about to free
 cache-in-scope|Arena "frame":|Arena.Reset: a static field points at an object it is about to free|make it in ObjectAllocator.Lasting()
 culture-in-scope|Arena "culture":|Arena.Reset: CultureInfo.CurrentCulture points at an object it is about to free
 ui-culture-in-scope|Arena "UI culture":|Arena.Restore: CultureInfo.CurrentUICulture points at an object it is about to free
@@ -132,7 +135,7 @@ wrap32-format-scope-array|Out of memory
 big-concat-too-long|Out of memory
 big-format-too-long|Unhandled exception: Specified argument was out of the range of valid values.
 big-date-too-long|Unhandled exception: Destination is too short.
-byte-count-too-large|Encoding.GetByteCount: the number of bytes doesn't fit in an int
+byte-count-too-large|the number of bytes doesn't fit in an int
 random-max|Unhandled exception: maxValue ('-1') must be a non-negative value.
 random-range|Unhandled exception: Specified argument was out of the range of valid values. (Parameter 'minValue')
 random-max64|Unhandled exception: maxValue ('-1') must be a non-negative value.

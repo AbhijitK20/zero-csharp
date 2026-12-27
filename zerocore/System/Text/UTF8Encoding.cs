@@ -24,19 +24,17 @@ namespace System.Text
 
         public override int GetMaxByteCount(int charCount)
         {
-            if (charCount < 0 || charCount >= 0x7FFFFFFF / 3)
-                Environment.FailFast("ArgumentOutOfRangeException: charCount");
+            CheckMax(charCount, 0x7FFFFFFF / 3, Failure.TooManyChars, nameof(charCount));
             return (charCount + 1) * 3;
         }
 
         public override int GetMaxCharCount(int byteCount)
         {
-            if (byteCount < 0 || byteCount == 0x7FFFFFFF)
-                Environment.FailFast("ArgumentOutOfRangeException: byteCount");
+            CheckMax(byteCount, 0x7FFFFFFF, Failure.TooManyBytes, nameof(byteCount));
             return byteCount + 1;
         }
 
-        internal override int Encode(char* chars, int charCount, byte* bytes, int capacity)
+        internal override int Encode(char* chars, int charCount, byte* bytes, int capacity, int at)
         {
             int written = 0;
             // Counting stops where an int does (see Encoding.Counted).
@@ -62,7 +60,7 @@ namespace System.Text
                     }
                     else
                     {
-                        InvalidChar(c, i);
+                        InvalidChar(c, at + i);
                         c = 0xFFFD;
                     }
                 }
@@ -99,7 +97,7 @@ namespace System.Text
         // Each maximal sequence of bytes that starts a character but doesn't
         // finish it becomes one U+FFFD, as in .NET (and the Unicode standard's
         // recommendation): E0 80 is two, F0 9F 98 at the end is one.
-        internal override int Decode(byte* bytes, int byteCount, char* chars, int capacity)
+        internal override int Decode(byte* bytes, int byteCount, char* chars, int capacity, int at)
         {
             int written = 0;
             int i = 0;
@@ -157,7 +155,7 @@ namespace System.Text
                     }
                     if (needed > 0 || c < 0)
                     {
-                        InvalidBytes(bytes + start, start, i - start);
+                        InvalidBytes(bytes + start, at + start, i - start);
                         c = 0xFFFD;
                     }
                 }

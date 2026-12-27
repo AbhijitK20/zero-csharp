@@ -17,6 +17,9 @@ using System.Runtime.InteropServices;
 [AttributeUsage(AttributeTargets.Method)]
 sealed class ProveAttribute : Attribute;
 
+[AttributeUsage(AttributeTargets.Method)]
+sealed class ConcurrentProveAttribute : Attribute;
+
 /// <summary>Expects a counterexample. To expect a skip, prefix the reason with <c>skipped:</c> and a space.</summary>
 [AttributeUsage(AttributeTargets.Method)]
 sealed class ProveFailsAttribute(string? reason = null) : Attribute
@@ -36,6 +39,10 @@ sealed class SeparateInputsAttribute : Attribute;
 /// <summary>Marks assumptions and proof obligations for DotNetProve. These methods perform no runtime checks.</summary>
 static class Prove
 {
+    // The prover schedules the two delegates. Never run them sequentially.
+    public static (T, U) Concurrent<T, U>(Func<T> first, Func<U> second) =>
+        throw new NotSupportedException("Prove.Concurrent is a proof marker");
+
     /// <summary>Restricts the proof to paths where <paramref name="c"/> holds.</summary>
     /// <remarks>
     /// The prover takes this condition as true when checking the current method.
@@ -249,9 +256,9 @@ static class Specs
         return BinaryPrimitives.ReadUInt16LittleEndian(s) == (s[0] | s[1] << 8);
     }
 
-    // Too short: it must stop the program (FailFast), not read past the end.
+    // Too short: it must throw, not read past the end.
     // Only zerocore's code runs here, so only its own check can fail it.
-    [ProveFails("calls FailFast")]
+    [ProveFails("throws")]
     static bool ReadInt32BigEndianTooShort(ReadOnlySpan<byte> s)
     {
         Prove.Assume(s.Length < 4);
@@ -293,7 +300,7 @@ static class Specs
     }
 
     // docs:prove-fails
-    [ProveFails("calls FailFast")]
+    [ProveFails("throws")]
     static bool WriteInt32BigEndianTooShort(Span<byte> s, int v)
     {
         Prove.Assume(s.Length < 4);

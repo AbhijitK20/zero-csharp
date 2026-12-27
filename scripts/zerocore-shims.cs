@@ -3,6 +3,16 @@
 // which have nothing to do under .NET's collector.
 namespace System.Runtime
 {
+    // Runtime/HeldMemory.cs: .NET runs the finally blocks, and has a collector.
+    internal static unsafe class HeldMemory
+    {
+        internal static void* Alloc(int count, int size) => Alloc((nuint)count, size);
+        internal static void* Alloc(nuint count, int size) => InteropServices.NativeMemory.Alloc(count, (nuint)size);
+        internal static void Free(void* memory) => InteropServices.NativeMemory.Free(memory);
+        internal static nint Hold(object obj) => 0;
+        internal static void Release(nint hold) { }
+    }
+
     internal static class ObjectAllocator
     {
         internal static Scope Lasting() => default;
@@ -43,6 +53,16 @@ namespace System
 // way: .NET's Span constructor and array stores check the type themselves.
 namespace System
 {
+    // Exceptions.cs's: these programs can always catch.
+    internal static class ArgumentFailure
+    {
+        internal static bool MayAllocate => true;
+        internal static void Null(string paramName) => throw new ArgumentNullException(paramName);
+        internal static void OutOfRange(string paramName) => throw new ArgumentOutOfRangeException(paramName);
+        internal static void Stop(Internal.Runtime.CompilerHelpers.RuntimeFailure failure, string line)
+            => Internal.Runtime.CompilerHelpers.ThrowHelpers.Fail(failure, line);
+    }
+
     internal static class ArrayTypeCheck
     {
         internal static void ForWriting<T>(T[] array) => _ = new Span<T>(array);
@@ -73,6 +93,7 @@ namespace Internal.Runtime.CompilerHelpers
         ArgumentOutOfRange,
         ArgumentNull,
         Argument,
+        Format,
     }
 
     internal static class ThrowHelpers
@@ -80,9 +101,11 @@ namespace Internal.Runtime.CompilerHelpers
         [System.Diagnostics.CodeAnalysis.DoesNotReturn]
         internal static void Fail(RuntimeFailure failure, string line) => throw failure switch
         {
+            RuntimeFailure.NullReference => new System.NullReferenceException(line),
             RuntimeFailure.ArgumentOutOfRange => new System.ArgumentOutOfRangeException(null, line),
             RuntimeFailure.ArgumentNull => new System.ArgumentNullException(null, line),
             RuntimeFailure.Overflow => new System.OverflowException(line),
+            RuntimeFailure.Format => new System.FormatException(line),
             _ => new System.ArgumentException(line),
         };
 

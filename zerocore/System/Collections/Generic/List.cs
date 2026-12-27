@@ -31,7 +31,7 @@ namespace System.Collections.Generic
 
         internal T[]? _items;     // null until the first item, or capacity 0
         // A valid index or a successful grow guarantees storage.
-        private T[] Items => _items!;
+        internal T[] Items => _items!;
         private CollectionHome _home = CollectionHome.Here(); // where its arrays come from
 
         void IHasCollectionHome.Copied(nint arena) => _home = _home.MovedFrom(arena);
@@ -56,21 +56,7 @@ namespace System.Collections.Generic
         {
             if (collection == null)
                 throw new ArgumentNullException("collection");
-            if (collection is ICollection<T> c)
-            {
-                int count = c.Count;
-                if (count > 0)
-                {
-                    _items = CollectionMemory.NewArray<T>(count, _home);
-                    c.CopyTo(_items, 0);
-                    _size = count;
-                }
-            }
-            else
-            {
-                foreach (T item in collection)
-                    Add(item);
-            }
+            _items = HeldBuffer<T>.FromCollection(collection, _home, out _size);
         }
 
         /// <summary>How many items the array holds before the list must grow.</summary>
@@ -132,6 +118,26 @@ namespace System.Collections.Generic
             _reading = outer;
             if (_items != items)
                 FreeOld(items);
+        }
+
+        // For the constructors that own this list exclusively.
+        internal CollectionHome Home => _home;
+        internal void Abandon()
+        {
+            CollectionMemory.Free(_items, _home);
+            CollectionMemory.Free(this, _home);
+        }
+
+        // ImmutableArray.Builder owns this list exclusively. Never transfer
+        // a buffer that a reentrant sort can still write to or free.
+        internal T[] DetachItems()
+        {
+            if (_reading != null || _size != Capacity) throw new InvalidOperationException();
+            var items = _items ?? Array.Empty<T>();
+            _items = null;
+            _size = 0;
+            _version++;
+            return items;
         }
 
         /// <summary>How many items there are.</summary>

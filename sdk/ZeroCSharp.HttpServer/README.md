@@ -22,7 +22,8 @@ Use `RunAsync(0)` for a system-assigned port, read `app.Port`, then call
 
 Use `MapGet`, `MapPost`, `MapPut`, `MapPatch`, `MapDelete` or `Map` with a
 method name. GET and POST also take handlers returning `Task<IResult>`.
-Read headers, query parameters and route values on `ctx.Request`. Use
+Read headers, query parameters and route values on `ctx.Request`. One that
+the client didn't send reads as null, for example `ctx.Request.Query["q"]`. Use
 `Results.Text`, `Results.Bytes` or `Results.Json` to send a response.
 `ReadFromJson` and `Results.Json` take source-generated `JsonTypeInfo<T>`.
 
@@ -34,8 +35,9 @@ request. Never keep a request object or its strings in a field or background tas
 This is a subset of ASP.NET Core Minimal APIs for native TCP targets. It
 serves plain HTTP/1.0 and HTTP/1.1. The server buffers bodies by default.
 Supply `Content-Length` or, on HTTP/1.1, `Transfer-Encoding: chunked`.
-The server combines repeated `Sec-WebSocket-Protocol` offers in order.
-It rejects other duplicate headers, conflicting framing, other transfer
+The server joins the values of a repeated header with commas, in order, and
+those of `Cookie` with semicolons. It rejects a repeated `Host`,
+`Content-Length` or `Transfer-Encoding`, conflicting framing, other transfer
 codings and `Expect`. The request line and up to 100 fields
 must fit in 16 KiB. Defaults are up to four active requests, a 1 MiB body limit
 and a 15 second deadline for the whole request (headers and body together).
@@ -89,8 +91,9 @@ when the request gets an active slot.
 Pass `context.RequestAborted` to work that can stop when the client disconnects
 or the application calls `Stop()`. Finish that work before returning. Reading
 the token starts a shared disconnect watch. It preserves up to 16 KiB of
-pipelined input. Pending upload data or a full buffer can delay detection
-of EOF. After a WebSocket upgrade, socket operations report aborts instead.
+input that the handler hasn't read. As in Kestrel, a client that leaves with
+more than that unread is noticed only at the next read or write, and one that
+closes just its sending side counts as gone. After a WebSocket upgrade, socket operations report aborts instead.
 
 ## Streaming
 
@@ -131,6 +134,10 @@ For a long-lived feed, supply events from another fiber. Use one channel
 per subscriber for broadcasts. The server sends headers immediately and
 flushes each UTF-8 event. A disconnect or shutdown cancels the enumerator's
 token. Each subscription occupies one worker until its source finishes.
+The source can read the upload while it streams, to report progress. If
+the upload is still incomplete when the feed ends, the server closes the
+connection. An upload that nobody reads doesn't end the feed, but past
+16 KiB the server notices a disconnect only when it writes the next event.
 If the client pipelines more than 16 KiB while the feed is open, the
 server ends the feed and processes the buffered requests in order.
 

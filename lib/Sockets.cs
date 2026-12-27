@@ -107,81 +107,6 @@ public enum SocketShutdown
     Both = 2,
 }
 
-/// <summary>Why a socket operation failed, with .NET's (Winsock's) numbers.</summary>
-public enum SocketError
-{
-    /// <summary>It worked.</summary>
-    Success = 0,
-    /// <summary>Something not listed here.</summary>
-    SocketError = -1,
-    /// <summary>The socket was closed while the operation waited.</summary>
-    OperationAborted = 995,
-    /// <summary>Interrupted.</summary>
-    Interrupted = 10004,
-    /// <summary>Not allowed (a port below 1024 without privileges, say).</summary>
-    AccessDenied = 10013,
-    /// <summary>A bad argument.</summary>
-    InvalidArgument = 10022,
-    /// <summary>The program has too many sockets open.</summary>
-    TooManyOpenSockets = 10024,
-    /// <summary>It would have to wait (only seen inside lib/).</summary>
-    WouldBlock = 10035,
-    /// <summary>Under way.</summary>
-    InProgress = 10036,
-    /// <summary>Already under way.</summary>
-    AlreadyInProgress = 10037,
-    /// <summary>Not a socket.</summary>
-    NotSocket = 10038,
-    /// <summary>No address to send to.</summary>
-    DestinationAddressRequired = 10039,
-    /// <summary>The message is too big.</summary>
-    MessageSize = 10040,
-    /// <summary>The protocol isn't supported.</summary>
-    ProtocolNotSupported = 10043,
-    /// <summary>The operation isn't supported.</summary>
-    OperationNotSupported = 10045,
-    /// <summary>The address family isn't supported.</summary>
-    AddressFamilyNotSupported = 10047,
-    /// <summary>Another socket has this address and port.</summary>
-    AddressAlreadyInUse = 10048,
-    /// <summary>This machine has no such address.</summary>
-    AddressNotAvailable = 10049,
-    /// <summary>The network is down.</summary>
-    NetworkDown = 10050,
-    /// <summary>The network can't be reached.</summary>
-    NetworkUnreachable = 10051,
-    /// <summary>The network dropped the connection.</summary>
-    NetworkReset = 10052,
-    /// <summary>The connection was aborted on this side.</summary>
-    ConnectionAborted = 10053,
-    /// <summary>The other end reset the connection.</summary>
-    ConnectionReset = 10054,
-    /// <summary>Out of buffer space.</summary>
-    NoBufferSpaceAvailable = 10055,
-    /// <summary>Already connected.</summary>
-    IsConnected = 10056,
-    /// <summary>Not connected.</summary>
-    NotConnected = 10057,
-    /// <summary>The socket was shut down for this direction.</summary>
-    Shutdown = 10058,
-    /// <summary>The other end didn't answer in time.</summary>
-    TimedOut = 10060,
-    /// <summary>Nothing listens at that address and port.</summary>
-    ConnectionRefused = 10061,
-    /// <summary>The host is down.</summary>
-    HostDown = 10064,
-    /// <summary>The host can't be reached.</summary>
-    HostUnreachable = 10065,
-    /// <summary>No such host name.</summary>
-    HostNotFound = 11001,
-    /// <summary>The name servers didn't answer; try again.</summary>
-    TryAgain = 11002,
-    /// <summary>The name servers failed.</summary>
-    NoRecovery = 11003,
-    /// <summary>The name has no address of the kind asked for.</summary>
-    NoData = 11004,
-}
-
 /// <summary>A socket failure. Thrown, it ends the program with its message, unless a Catch.Run is waiting for it.</summary>
 public class SocketException : Exception
 {
@@ -202,6 +127,7 @@ public class SocketException : Exception
         SocketError.ConnectionAborted => "connection aborted",
         SocketError.AddressAlreadyInUse => "address already in use",
         SocketError.AddressNotAvailable => "address not available",
+        SocketError.AddressFamilyNotSupported => "address family not supported",
         SocketError.AccessDenied => "access denied",
         SocketError.TimedOut => "timed out",
         SocketError.HostNotFound => "host not found",
@@ -246,6 +172,9 @@ public partial class Socket : IDisposable
     Catch.Ticket _ticket;  // for a Catch.Run to close the socket after a throw
     int _receiveTimeout, _sendTimeout; // milliseconds; 0: none
     bool _bound;
+    // What DualMode says, set there and by Bind. Kept here, because asking the system for it would
+    // use the number while a Close on another thread may take it.
+    bool _dualMode;
     // Calls that use the socket's number right now, on any thread, and the
     // number a Close left for the last of them to close (see Close).
     int _busy;
@@ -254,31 +183,52 @@ public partial class Socket : IDisposable
 
     /// <summary>A socket for the family, type and protocol. Failing throws a SocketException.</summary>
     public Socket(AddressFamily addressFamily, SocketType socketType, ProtocolType protocolType)
+        : this(addressFamily, socketType, protocolType, dual: false) { }
+
+    /// <summary>
+    /// An IPv6 socket that also takes IPv4 (DualMode), or on a system
+    /// without IPv6 an IPv4 one, as .NET makes it.
+    /// </summary>
+    public Socket(SocketType socketType, ProtocolType protocolType)
+        : this(AddressFamily.InterNetworkV6, socketType, protocolType, dual: true) { }
+
+    Socket(AddressFamily addressFamily, SocketType socketType, ProtocolType protocolType, bool dual)
     {
+        if (!Catch.Reserve(out Catch.Reservation record))
+            throw Catch.NoMemory();
         SocketError error = SocketNative.Create(addressFamily, socketType, protocolType, out _fd);
+        if (dual && error == SocketError.AddressFamilyNotSupported)
+        {
+            dual = false;
+            addressFamily = AddressFamily.InterNetwork;
+            error = SocketNative.Create(addressFamily, socketType, protocolType, out _fd);
+        }
         if (error != SocketError.Success)
+        {
+            Catch.Release(record);
             throw new SocketException((int)error);
-        unsafe { _ticket = Catch.Opened(_fd, &SocketNative.CloseHandle, &SocketNative.Abandon); } // SAFETY: CloseHandle closes a socket's number, Abandon only lists it
+        }
+        unsafe { _ticket = Catch.Opened(_fd, &SocketNative.CloseHandle, &SocketNative.Abandon, record); } // SAFETY: CloseHandle closes a socket's number, Abandon only lists it
         AddressFamily = addressFamily;
         SocketType = socketType;
         ProtocolType = protocolType == ProtocolType.Unspecified
             ? (socketType == SocketType.Stream ? ProtocolType.Tcp : ProtocolType.Udp)
             : protocolType;
+        // As in .NET: off unless asked for, whatever the system starts with.
+        if (addressFamily == AddressFamily.InterNetworkV6)
+            DualMode = dual;
     }
 
-    /// <summary>An IPv6 socket that also takes IPv4 (DualMode), as .NET makes it.</summary>
-    public Socket(SocketType socketType, ProtocolType protocolType)
-        : this(AddressFamily.InterNetworkV6, socketType, protocolType)
-        => DualMode = true;
-
-    internal Socket(int fd, AddressFamily family, SocketType type, ProtocolType protocol)
+    // A connection that the listener accepted.
+    internal Socket(int fd, Socket listener)
     {
         _fd = fd;
         _connected = true;
+        _dualMode = listener._dualMode;
         unsafe { _ticket = Catch.Opened(_fd, &SocketNative.CloseHandle, &SocketNative.Abandon); } // SAFETY: CloseHandle closes a socket's number, Abandon only lists it
-        AddressFamily = family;
-        SocketType = type;
-        ProtocolType = protocol;
+        AddressFamily = listener.AddressFamily;
+        SocketType = listener.SocketType;
+        ProtocolType = listener.ProtocolType;
     }
 
     /// <summary>IPv4 or IPv6.</summary>
@@ -305,15 +255,20 @@ public partial class Socket : IDisposable
         set => SocketNative.SetOption(Fd, SocketNative.Option.NoDelay, value ? 1 : 0);
     }
 
-    /// <summary>Whether an IPv6 socket also takes IPv4 (as ::ffff:a.b.c.d). Set it before Bind or Connect.</summary>
+    /// <summary>
+    /// Whether an IPv6 socket also takes IPv4 (as ::ffff:a.b.c.d). Off at
+    /// first, except from Socket(SocketType, ProtocolType). Set it before Bind
+    /// or Connect.
+    /// </summary>
     public bool DualMode
     {
-        get => AddressFamily == AddressFamily.InterNetworkV6 && SocketNative.GetOption(Fd, SocketNative.Option.V6Only) == 0;
+        get => AddressFamily == AddressFamily.InterNetworkV6 && Fd >= 0 && _dualMode; // Fd throws if it's closed
         set
         {
             if (AddressFamily != AddressFamily.InterNetworkV6)
                 throw new NotSupportedException("Socket.DualMode: only for an IPv6 socket");
             SocketNative.SetOption(Fd, SocketNative.Option.V6Only, value ? 0 : 1);
+            _dualMode = value;
         }
     }
 
@@ -387,7 +342,13 @@ public partial class Socket : IDisposable
     /// <summary>Gives the socket an address and port of this machine. Failing throws a SocketException.</summary>
     public void Bind(EndPoint localEP)
     {
-        SocketError error = SocketNative.Bind(Fd, ToIP(localEP));
+        IPEndPoint to = ToIP(localEP);
+        int number = EnterOpen(out Catch.Ticket used);
+        SocketError error = SocketNative.Bind(number, to);
+        // Linux ends it for a socket bound to an IPv6 address of its own.
+        if (error == SocketError.Success && _dualMode)
+            _dualMode = SocketNative.GetOption(number, SocketNative.Option.V6Only) == 0;
+        Leave(used);
         if (error != SocketError.Success)
             throw new SocketException((int)error);
         _bound = true;
@@ -421,67 +382,107 @@ public partial class Socket : IDisposable
         }
         error = SocketNative.Accept(number, out int fd);
         Leave(used);
-        socket = error == SocketError.Success ? new Socket(fd, AddressFamily, SocketType, ProtocolType) : null;
+        socket = error == SocketError.Success ? new Socket(fd, this) : null;
         return socket != null;
     }
 
     /// <summary>Connects to the endpoint, waiting until it answers (other fibers run meanwhile). Failing throws a SocketException.</summary>
     public void Connect(EndPoint remoteEP)
     {
+        _ = Fd; // throws if the socket is closed
         if (!TryConnect(remoteEP, out SocketError error))
             throw new SocketException((int)error);
     }
 
-    /// <summary>Connects to the address and port. Failing throws a SocketException.</summary>
-    public void Connect(IPAddress address, int port) => Connect(new IPEndPoint(address, port));
+    /// <summary>
+    /// Connects to the address and port. Failing throws a SocketException; an
+    /// address this socket's family doesn't have, a NotSupportedException.
+    /// </summary>
+    public void Connect(IPAddress address, int port)
+        => Connect(TryToIP(new IPEndPoint(address, port), out IPEndPoint? to) ? to : throw Unsupported());
 
     /// <summary>
     /// Connects to a host name's port, trying each of its addresses (of this
-    /// socket's family) in turn. Failing throws a SocketException.
+    /// socket's family) in turn. Failing throws a SocketException; a name
+    /// without an address of the family, an ArgumentException, and the text of
+    /// an address of another family, a NotSupportedException.
     /// </summary>
     public void Connect(string host, int port)
     {
-        if (!TryConnect(host, port, out SocketError error))
-            throw new SocketException((int)error);
+        _ = Fd; // throws if the socket is closed
+        if (IPAddress.TryParse(host, out IPAddress? address))
+            Connect(address, port);
+        else if (!TryConnect(host, port, out SocketError error))
+            throw error == SocketError.AddressFamilyNotSupported
+                ? new ArgumentException("None of the discovered or specified addresses match the socket address family.", "addresses") // .NET's words
+                : new SocketException((int)error);
+    }
+
+    // What .NET throws for an address this socket's family doesn't have,
+    // except from the calls that take an EndPoint and wait.
+    NotSupportedException Unsupported()
+    {
+        _ = Fd; // throws if the socket is closed
+        return new NotSupportedException("This protocol version is not supported.");
     }
 
     /// <summary>Connects to the endpoint, or says why it couldn't: ConnectionRefused, TimedOut, HostUnreachable...</summary>
     public bool TryConnect(EndPoint remoteEP, out SocketError error)
+        => TryConnect(remoteEP, -1, out error);
+
+    /// <summary>
+    /// Tries one endpoint, waiting at most <paramref name="millisecondsTimeout"/>
+    /// milliseconds for the socket. Use -1 for no deadline. Zero returns
+    /// TimedOut without starting a connection. Smaller values than -1
+    /// return InvalidArgument. Dispose the socket after a timeout, since
+    /// the system may still be connecting.
+    /// </summary>
+    public bool TryConnect(EndPoint remoteEP, int millisecondsTimeout, out SocketError error)
     {
-        IPEndPoint endpoint = ToIP(remoteEP);
+        if (millisecondsTimeout == 0 || millisecondsTimeout < -1)
+        {
+            error = millisecondsTimeout == 0 ? SocketError.TimedOut : SocketError.InvalidArgument;
+            return false;
+        }
+        if (!TryToIP(remoteEP, out IPEndPoint? endpoint))
+        {
+            error = Number < 0 ? SocketError.OperationAborted : SocketError.AddressFamilyNotSupported;
+            return false;
+        }
         int number = Enter(out Catch.Ticket used);
         if (number < 0)
         {
             error = SocketError.OperationAborted;
             return false;
         }
-        error = SocketNative.Connect(number, endpoint);
+        error = SocketNative.Connect(number, endpoint, SocketNative.Deadline(millisecondsTimeout));
         Leave(used);
         _connected = error == SocketError.Success;
         return _connected;
     }
 
-    /// <summary>Connects to a host name's port, trying each address in turn, or says why it couldn't.</summary>
+    /// <summary>
+    /// Connects to a host name's port, trying each address in turn, or says why
+    /// it couldn't: AddressFamilyNotSupported if none is of this socket's family.
+    /// </summary>
     public bool TryConnect(string host, int port, out SocketError error)
     {
         if (!Dns.TryGetHostAddresses(host, out IPAddress[]? addresses, out error))
             return false;
-        error = SocketError.HostNotFound;
+        error = Number < 0 ? SocketError.OperationAborted : SocketError.AddressFamilyNotSupported;
         bool tried = false;
         foreach (IPAddress address in addresses)
         {
-            IPAddress target = address;
-            if (address.AddressFamily != AddressFamily)
+            if (!TryToIP(new IPEndPoint(address, port), out IPEndPoint? target))
             {
-                if (AddressFamily == AddressFamily.InterNetworkV6 && DualMode)
-                    target = address.MapToIPv6();
-                else
-                    continue;
+                if (Number < 0)
+                    error = SocketError.OperationAborted; // closed since
+                continue;
             }
             if (tried && (error = Renew()) != SocketError.Success)
                 return false;
             tried = true;
-            if (TryConnect(new IPEndPoint(target, port), out error))
+            if (TryConnect(target, out error))
                 return true;
         }
         return false;
@@ -505,7 +506,9 @@ public partial class Socket : IDisposable
         if (SocketTestHooks.AfterRenewCreate != null)
             unsafe { SocketTestHooks.AfterRenewCreate(fd); } // SAFETY: a test's static method
 #endif
-        SocketNative.CopyOptions(old, fd, AddressFamily == AddressFamily.InterNetworkV6, SocketType == SocketType.Stream);
+        if (AddressFamily == AddressFamily.InterNetworkV6)
+            SocketNative.SetOption(fd, SocketNative.Option.V6Only, _dualMode ? 0 : 1);
+        SocketNative.CopyOptions(old, fd, SocketType == SocketType.Stream);
         if (!Catch.Reopened(_ticket, fd))
         {
             // A Catch.Run (on another thread) took the old one to close
@@ -749,18 +752,29 @@ public partial class Socket : IDisposable
         }
     }
 
-    internal IPEndPoint ToIP(EndPoint endPoint)
+    // For the calls that throw what fails.
+    IPEndPoint ToIP(EndPoint endPoint)
     {
-        if (endPoint is not IPEndPoint ip)
-            throw new ArgumentException("Socket: only IPEndPoint addresses");
-        if (ip.AddressFamily != AddressFamily)
-        {
-            // An IPv4 address on a dual-mode IPv6 socket.
-            if (AddressFamily == AddressFamily.InterNetworkV6 && ip.AddressFamily == AddressFamily.InterNetwork)
-                return new IPEndPoint(ip.Address.MapToIPv6(), ip.Port);
-            throw new ArgumentException("Socket: the address's family isn't the socket's");
-        }
-        return ip;
+        if (TryToIP(endPoint, out IPEndPoint? ip))
+            return ip;
+        _ = Fd; // throws if the socket is closed
+        throw new SocketException((int)SocketError.AddressFamilyNotSupported);
+    }
+
+    // The address as this socket's family has it, or false if it has none.
+    bool TryToIP(EndPoint endPoint, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IPEndPoint? ip)
+    {
+        ip = endPoint as IPEndPoint ?? throw new ArgumentException("Socket: only IPEndPoint addresses");
+        if (ip.AddressFamily == AddressFamily)
+            return true;
+#if ZERO_TEST_HOOKS
+        if (SocketTestHooks.OtherFamily != null)
+            unsafe { SocketTestHooks.OtherFamily(); } // SAFETY: a test's static method
+#endif
+        // An IPv4 address on a dual-mode IPv6 socket.
+        ip = ip.AddressFamily == AddressFamily.InterNetwork && _dualMode
+            ? new IPEndPoint(ip.Address.MapToIPv6(), ip.Port) : null;
+        return ip != null;
     }
 
     static void Check(byte[] buffer, int offset, int size)
@@ -821,11 +835,12 @@ public partial class NetworkStream : Stream, ISocketWriteStatus
     /// where the next write's bytes begin, so writing stays failed (Write
     /// drops its bytes and sets Error again), and reading goes on.
     /// </summary>
-    public SocketError Error { get; internal set; }
+    public SocketError Error => (SocketError)Volatile.Read(ref _error);
+    int _error;
 
     // Why a write was cut off part way (Success: none was): later writes
     // are dropped. .NET's Write throws IOException instead.
-    internal SocketError WriteFailure;
+    SocketError WriteFailure;
 
     // Why the last Write dropped some or all of its bytes (Success: it sent
     // them all). SslStream checks it: a record that didn't go breaks TLS.
@@ -835,26 +850,49 @@ public partial class NetworkStream : Stream, ISocketWriteStatus
     // Whether a write may go ahead: Usable, and no write was cut off.
     internal bool Writable()
     {
-        if (!Usable())
-            return false;
-        if (WriteFailure == SocketError.Success)
-            return true;
-        Error = WriteFailure;
+        if (Usable())
+        {
+            if (SocketProgress.CanWrite(WriteFailure)) return true;
+            ReportError(WriteFailure);
+        }
+        LastWriteError = Error;
         return false;
     }
 
-    // Whether the next call may go ahead: not on a broken connection. A
-    // timeout or a canceled async call leaves the connection as it was.
-    internal bool Usable()
+    internal void ReportWrite(SocketError error, int sent, int length)
     {
-        if (Error == SocketError.Success)
-            return true;
-        if (Error == SocketError.TimedOut || (Error == SocketError.OperationAborted && Socket.Handle >= 0))
+        LastWriteError = SocketProgress.Result(error, sent, length);
+        ReportError(LastWriteError);
+        WriteFailure = SocketProgress.AfterWrite(WriteFailure, LastWriteError, sent, length);
+    }
+
+    // A read and a write can finish in either order. A successful call
+    // leaves the other call's error alone. A failure replaces a timeout
+    // or cancellation, but the first permanent error stays.
+    internal void ReportError(SocketError error)
+    {
+        if (error != SocketError.Success) TrySetError(error);
+    }
+
+    // An HTTP server can reply to a stalled upload. Clear only that
+    // timeout, leaving any intervening connection failure in place.
+    internal bool TryClearTimeout() =>
+        Interlocked.CompareExchange(ref _error, (int)SocketError.Success,
+            (int)SocketError.TimedOut) == (int)SocketError.TimedOut;
+
+    internal bool Usable() => TrySetError(SocketError.Success);
+
+    bool TrySetError(SocketError next)
+    {
+        while (true)
         {
-            Error = SocketError.Success;
-            return true;
+            SocketError previous = Error;
+            if (!SocketProgress.CanContinue(previous, Socket.Handle >= 0))
+                return false;
+            if (previous == next ||
+                Interlocked.CompareExchange(ref _error, (int)next, (int)previous) == (int)previous)
+                return true;
         }
-        return false;
     }
 
     /// <summary>True: a network stream's Read and Write can time out.</summary>
@@ -925,7 +963,7 @@ public partial class NetworkStream : Stream, ISocketWriteStatus
         int n = Socket.Receive(buffer, SocketFlags.None, out SocketError error);
         if (error != SocketError.Success)
         {
-            Error = error;
+            ReportError(error);
             return 0;
         }
         return n;
@@ -946,18 +984,9 @@ public partial class NetworkStream : Stream, ISocketWriteStatus
     public override void Write(ReadOnlySpan<byte> buffer)
     {
         EnsureOpen();
-        if (!Writable())
-        {
-            LastWriteError = Error;
-            return;
-        }
+        if (!Writable()) return;
         int sent = Socket.Send(buffer, SocketFlags.None, out SocketError error);
-        LastWriteError = error;
-        if (error == SocketError.Success)
-            return;
-        Error = error;
-        if (sent > 0)
-            WriteFailure = error;
+        ReportWrite(error, sent, buffer.Length);
     }
 
     /// <summary>Nothing to do: sends aren't buffered here.</summary>
@@ -989,12 +1018,19 @@ public partial class TcpListener
 {
     readonly IPEndPoint _endpoint;
     Socket? _server;
+    bool _dualMode; // from Create
 
     /// <summary>A listener for the address and port (0 lets the system choose; see LocalEndpoint after Start).</summary>
     public TcpListener(IPAddress localaddr, int port) : this(new IPEndPoint(localaddr, port)) { }
 
     /// <summary>A listener for the endpoint.</summary>
     public TcpListener(IPEndPoint localEP) => _endpoint = localEP ?? throw new ArgumentNullException(nameof(localEP));
+
+    /// <summary>
+    /// A listener for the port on every address, IPv6 and IPv4 (which comes as
+    /// ::ffff:a.b.c.d); on a system without IPv6, IPv4 alone.
+    /// </summary>
+    public static TcpListener Create(int port) => new TcpListener(IPAddress.IPv6Any, port) { _dualMode = true };
 
     /// <summary>The socket that listens, once started.</summary>
     public Socket? Server => _server;
@@ -1010,9 +1046,11 @@ public partial class TcpListener
     {
         if (_server != null)
             return;
-        var server = new Socket(_endpoint.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+        var server = _dualMode ? new Socket(SocketType.Stream, ProtocolType.Tcp)
+            : new Socket(_endpoint.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
         SocketNative.ReuseAddress(server);
-        server.Bind(_endpoint);
+        // Create's, without IPv6, is an IPv4 socket.
+        server.Bind(server.AddressFamily == _endpoint.AddressFamily ? _endpoint : new IPEndPoint(IPAddress.Any, _endpoint.Port));
         server.Listen(backlog);
         _server = server;
     }
@@ -1053,28 +1091,28 @@ public partial class TcpClient : IDisposable
     NetworkStream? _stream;
     readonly ObjectHome _home = ObjectHome.Here(); // for the stream
 
-    /// <summary>An unconnected IPv4 client.</summary>
-    public TcpClient() : this(AddressFamily.InterNetwork) { }
+    /// <summary>An unconnected client, for IPv6 and IPv4 addresses. (It shows an IPv4 one as ::ffff:a.b.c.d.)</summary>
+    public TcpClient() => _socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
 
     /// <summary>An unconnected client of the family.</summary>
     public TcpClient(AddressFamily family) => _socket = new Socket(family, SocketType.Stream, ProtocolType.Tcp);
 
-    /// <summary>A client connected to a host name's port. Failing throws a SocketException.</summary>
-    public TcpClient(string hostname, int port)
+    /// <summary>A client connected to a host name's port. Failing throws, as Connect does.</summary>
+    public TcpClient(string hostname, int port) : this()
     {
-        if (!Dns.TryGetHostAddresses(hostname, out IPAddress[]? addresses, out SocketError error))
-            throw new SocketException((int)error);
-        foreach (IPAddress address in addresses)
+        bool connected = false;
+        try
         {
-            var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
-            if (socket.TryConnect(new IPEndPoint(address, port), out error))
-            {
-                _socket = socket;
-                return;
-            }
-            socket.Close();
+            Connect(hostname, port);
+            connected = true;
         }
-        throw new SocketException((int)error);
+        finally
+        {
+            // In zero mode a throw skips this, and the Catch.Run it goes to
+            // closes the socket.
+            if (!connected)
+                Dispose();
+        }
     }
 
     internal TcpClient(Socket connected) => _socket = connected;
@@ -1106,11 +1144,15 @@ public partial class TcpClient : IDisposable
         set => OpenSocket.SendTimeout = value;
     }
 
-    /// <summary>Connects to a host name's port. Failing throws a SocketException.</summary>
+    /// <summary>
+    /// Connects to a host name's port. Failing throws a SocketException; a name
+    /// without an address of this client's family, an ArgumentException, and
+    /// the text of an address of another family, a NotSupportedException.
+    /// </summary>
     public void Connect(string hostname, int port) => OpenSocket.Connect(hostname, port);
 
     /// <summary>Connects to the address and port. Failing throws a SocketException.</summary>
-    public void Connect(IPAddress address, int port) => OpenSocket.Connect(address, port);
+    public void Connect(IPAddress address, int port) => OpenSocket.Connect(new IPEndPoint(address, port));
 
     /// <summary>Connects to the endpoint. Failing throws a SocketException.</summary>
     public void Connect(IPEndPoint remoteEP) => OpenSocket.Connect(remoteEP);
@@ -1181,8 +1223,16 @@ public partial class UdpClient : IDisposable
     /// <summary>Sets the endpoint Send without one goes to, and the only one Receive takes datagrams from.</summary>
     public void Connect(IPEndPoint endPoint) => OpenSocket.Connect(endPoint);
 
-    /// <summary>Connect to a host name's port.</summary>
-    public void Connect(string hostname, int port) => OpenSocket.Connect(hostname, port);
+    /// <summary>
+    /// Connect to a host name's port. Failing throws a SocketException:
+    /// NotConnected if the host has no address of this client's family.
+    /// </summary>
+    public void Connect(string hostname, int port)
+    {
+        _ = OpenSocket.Fd; // throws if the socket is closed
+        if (!OpenSocket.TryConnect(hostname, port, out SocketError error))
+            throw new SocketException((int)(error == SocketError.AddressFamilyNotSupported ? SocketError.NotConnected : error));
+    }
 
     /// <summary>Sends a datagram to the endpoint.</summary>
     public int Send(ReadOnlySpan<byte> datagram, IPEndPoint endPoint) => OpenSocket.SendTo(datagram, endPoint);
@@ -1423,9 +1473,9 @@ static class SocketNative
 #if ZERO_DOTNET
     // Real .NET on Linux: fcntl itself, whose third argument travels as any
     // other there. macOS's goes on the stack, which only C can do
-    // (dotnet/native's ZeroFcntl).
+    // (dotnet/native's ZeroFcntl). Not "*": NativeAOT would link that name in.
     [DllImport("libc", EntryPoint = "fcntl")] static unsafe extern int LinuxFcntl(int fd, int command, int argument);
-    [DllImport("*", EntryPoint = "ZeroFcntl")] static unsafe extern int NativeFcntl(int fd, int command, int argument);
+    [DllImport("libc", EntryPoint = "ZeroFcntl")] static unsafe extern int NativeFcntl(int fd, int command, int argument);
 
     static unsafe int ZeroFcntl(int fd, int command, int argument)
     {
@@ -1467,9 +1517,10 @@ static class SocketNative
     static bool InProgress(int e) => e == (Mac ? 36 : 115);      // EINPROGRESS
     static bool Interrupted(int e) => e == 4;                    // EINTR
 
-    static SocketError LastError()
+    static SocketError LastError() => FromErrno(Errno);
+
+    internal static SocketError FromErrno(int e)
     {
-        int e = Errno;
         if (Mac)
         {
             return e switch
@@ -1563,6 +1614,15 @@ static class SocketNative
     // the socket was closed while a fiber waited (Close cancels its waiters).
     static SocketError Wait(int fd, short events, long deadline)
     {
+#if ZERO_TEST_HOOKS
+        if (SocketTestHooks.HoldConnect && events == POLLOUT)
+        {
+            // An idle listener never becomes readable. Fail promptly if
+            // Connect dropped the deadline instead of hanging the test.
+            if (deadline == 0) return SocketError.InvalidArgument;
+            events = POLLIN;
+        }
+#endif
         unsafe
         {
             // SAFETY: the C calls get memory on this stack (or from calloc), of
@@ -1575,6 +1635,8 @@ static class SocketNative
                 return SocketError.OperationAborted;
             if (revents == Fiber.TimedOut)
                 return SocketError.TimedOut;
+            if (revents < 0)
+                return FromErrno(-revents);
             if (revents != 0)
                 return SocketError.Success;
             // fd, and this thread's wake pipe: Close on another thread
@@ -1608,8 +1670,14 @@ static class SocketNative
                 *(int*)(entries + 1) = wake;
                 *((short*)(entries + 1) + 2) = POLLIN;
                 int ready = poll(entries, (nuint)count, timeout);
-                if (ready < 0 || *((short*)entries + 3) != 0)
-                    return SocketError.Success; // the call finds out
+                if (ready < 0)
+                {
+                    if (Interrupted(Errno)) continue;
+                    return LastError();
+                }
+                if (ready == 0) continue;
+                if (*((short*)entries + 3) != 0)
+                    return SocketError.Success;
                 if (wake >= 0 && *((short*)(entries + 1) + 3) != 0)
                     Wakes.Woken();
                 if (Fiber.Closing.Contains(fd))
@@ -1744,7 +1812,7 @@ static class SocketNative
         return WouldBlock(e) || Interrupted(e) ? SocketError.WouldBlock : LastError();
     }
 
-    internal static SocketError Connect(int fd, IPEndPoint endpoint)
+    internal static SocketError Connect(int fd, IPEndPoint endpoint, long deadline)
     {
         unsafe
         {
@@ -1754,7 +1822,7 @@ static class SocketNative
             if (started != SocketError.InProgress)
                 return started;
             // Under way: done when the socket can be written.
-            SocketError waited = Wait(fd, POLLOUT, 0);
+            SocketError waited = Wait(fd, POLLOUT, deadline);
             return waited != SocketError.Success ? waited : ConnectResult(fd);
         }
     }
@@ -1763,6 +1831,9 @@ static class SocketNative
     // written, then ask ConnectResult), or why it failed.
     internal static SocketError ConnectStart(int fd, IPEndPoint endpoint)
     {
+#if ZERO_TEST_HOOKS
+        if (SocketTestHooks.HoldConnect) return SocketError.InProgress;
+#endif
         unsafe
         {
             // SAFETY: the address is on this stack, of the size connect is told.
@@ -1825,9 +1896,11 @@ static class SocketNative
                 while (sent < bytes.Length || (bytes.IsEmpty && to != null && sent == 0))
                 {
                     nint n = sendto(fd, p + sent, (nuint)(bytes.Length - sent), (int)flags | MSG_NOSIGNAL, to == null ? null : address, length);
+                    sent = SocketProgress.Sent(sent, (int)n);
                     if (n < 0)
                         return Failed();
-                    sent += (int)n;
+                    if (SocketProgress.Stalled(bytes.Length, (int)n))
+                        return SocketError.ConnectionReset;
                     if (bytes.IsEmpty)
                         break;
                 }
@@ -1855,14 +1928,13 @@ static class SocketNative
             // SAFETY: the address is on this stack and the buffer is fixed, of
             // the sizes recvfrom is told.
             byte* address = stackalloc byte[SockaddrSize];
-            received = 0;
             fixed (byte* p = buffer)
             {
                 uint length = SockaddrSize;
                 nint n = recvfrom(fd, p, (nuint)buffer.Length, (int)flags, from == null ? null : address, from == null ? null : &length);
+                received = SocketProgress.Received((int)n);
                 if (n < 0)
                     return Failed();
-                received = (int)n;
                 if (from != null)
                 {
                     IPEndPoint? source = Read(address);
@@ -1971,11 +2043,9 @@ static class SocketNative
     }
 
     // What Socket.Renew carries to the new socket: the options set
-    // through Socket's properties.
-    internal static void CopyOptions(int from, int to, bool v6, bool stream)
+    // through Socket's properties (but DualMode, which Socket keeps).
+    internal static void CopyOptions(int from, int to, bool stream)
     {
-        if (v6)
-            SetOption(to, Option.V6Only, GetOption(from, Option.V6Only));
         if (stream && GetOption(from, Option.NoDelay) != 0)
             SetOption(to, Option.NoDelay, 1);
         if (!stream && GetOption(from, Option.Broadcast) != 0)

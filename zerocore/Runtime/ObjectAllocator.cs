@@ -20,6 +20,67 @@ namespace System.Runtime
     // that never sets one pays a single check per allocation.
     public static unsafe class ObjectAllocator
     {
+#if ZERO_SDK
+        // An allocator scope can end inside a try before a later throw.
+        // Update all snapshots taken during that scope on this stack.
+        // The opening order distinguishes repeated uses of the same arena
+        // and heap overrides. Do not keep pointers to disposed scopes.
+        internal struct Snapshot
+        {
+            private static ulong s_sequence;
+            private ulong _openedThrough;
+            private delegate*<void*, nuint, void*> _allocate;
+            private void* _context;
+            private bool _guarded;
+
+            internal static ulong Open() => Interlocked.Increment(ref s_sequence);
+            internal static ulong Current => Interlocked.Read(in s_sequence);
+
+            internal void Capture()
+            {
+                Get(out _allocate, out _context);
+                _guarded = HeapGuard.Enabled && HeapGuard.Active;
+                _openedThrough = Current;
+            }
+
+            internal void Restore()
+            {
+                Get(out var current, out var context);
+                if (current != _allocate || context != _context)
+                    Set(_allocate, _context);
+                if (HeapGuard.Enabled) HeapGuard.Active = _guarded;
+            }
+
+            internal static void Close(ulong opened, delegate*<void*, nuint, void*> allocate,
+                void* context, delegate*<void*, nuint, void*> parent, void* parentContext)
+            {
+                if (CatchFrames.s_throw == null || CatchFrames.InInterrupt) return;
+                for (var mark = CatchFrames.Innermost; mark != null; mark = mark->Outer)
+                {
+                    if (mark->Kind == CatchKind.Cleanup) continue;
+                    ref Snapshot saved = ref mark->Allocator;
+                    if (opened > saved._openedThrough) break;
+                    if (saved._allocate == allocate && saved._context == context)
+                    {
+                        saved._allocate = parent;
+                        saved._context = parentContext;
+                    }
+                }
+            }
+
+            internal static void CloseGuard(ulong opened, bool previous)
+            {
+                if (CatchFrames.s_throw == null || CatchFrames.InInterrupt) return;
+                for (var mark = CatchFrames.Innermost; mark != null; mark = mark->Outer)
+                {
+                    if (mark->Kind == CatchKind.Cleanup) continue;
+                    if (opened > mark->Allocator._openedThrough) break;
+                    mark->Allocator._guarded = previous;
+                }
+            }
+        }
+#endif
+
         // One record per thread that ever needs one: its allocator setting,
         // and, for static constructors (ClassConstructorRunner), the
         // constructor it's waiting for. Its address identifies the thread.
@@ -28,7 +89,11 @@ namespace System.Runtime
             public delegate*<void*, nuint, void*> Allocate;
             public void* Context;
             public nint WaitingFor;
+#if ZERO_SDK && !WASM
+            public CatchFrame* Innermost;
+#endif
             public void* Claims;     // lib/Arena.cs's, under DebugChecks: the claims this thread holds
+            public bool NextOnHeap;  // MakeNextOnHeap waits for its object
         }
 
         private static nuint s_key;      // pthread_key_t, once s_keyState is Ready
@@ -215,6 +280,29 @@ namespace System.Runtime
             return record;
         }
 
+#if ZERO_SDK && !WASM
+        // A using inside an arena worker can be its first recovery point.
+        // A [ThreadStatic] would allocate a managed object on that worker.
+        internal static CatchFrame* Innermost
+        {
+            get
+            {
+                Setting* record = (Setting*)CurrentSetting();
+                return record == null ? null : record->Innermost;
+            }
+            set
+            {
+                Setting* record = (Setting*)CurrentSetting();
+                if (record == null)
+                {
+                    if (value == null) return;
+                    record = (Setting*)CurrentThreadRecord();
+                }
+                record->Innermost = value;
+            }
+        }
+#endif
+
         internal static nint* ThreadWaitSlot() => &((Setting*)CurrentThreadRecord())->WaitingFor;
 
         // Where lib/Arena.cs keeps the list of claims the thread whose record
@@ -232,6 +320,50 @@ namespace System.Runtime
                 System.Threading.Interlocked.Increment(ref s_threadsWithSetting);
             else if (had && allocate == null)
                 System.Threading.Interlocked.Decrement(ref s_threadsWithSetting);
+        }
+
+        // The next object this thread makes goes to the heap, whatever
+        // allocator is set, and the one after it to that allocator again.
+        // See CompilerCache. A static constructor that runs in between, or
+        // that a fiber waits for, doesn't use this up: RunStaticConstructor
+        // and FiberExecution.Wait put it aside.
+        internal static void MakeNextOnHeap()
+        {
+            void* setting = CurrentSetting();
+            if (!HasAllocate(setting))
+                return;
+            ((Setting*)setting)->NextOnHeap = true;
+            CompilerCache.s_asked = true;
+        }
+
+        // Whether MakeNextOnHeap was meant for the object that is being made
+        // now, for a thread with an allocator.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static bool TakeNextOnHeap(void* setting)
+        {
+            if (!CompilerCache.Asked || !((Setting*)setting)->NextOnHeap)
+                return false;
+            ((Setting*)setting)->NextOnHeap = false;
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static bool TakeNextOnHeap()
+        {
+            if (!CompilerCache.Asked)
+                return false;
+            void* setting = CurrentSetting();
+            return setting != null && TakeNextOnHeap(setting);
+        }
+
+        // After TakeNextOnHeap gave true. Doesn't set s_asked, which is set
+        // already: a write here would keep the marks in programs that open
+        // scopes but never call MakeNextOnHeap.
+        internal static void PutBackNextOnHeap()
+        {
+            void* setting = CurrentSetting();
+            if (HasAllocate(setting))
+                ((Setting*)setting)->NextOnHeap = true;
         }
 
         /// <summary>
@@ -265,6 +397,9 @@ namespace System.Runtime
             {
                 scope.Allocate = setting->Allocate;
                 scope.Context = setting->Context;
+#if ZERO_SDK
+                scope.Opened = Snapshot.Open();
+#endif
                 Set(null, null);
             }
             return scope;
@@ -275,12 +410,20 @@ namespace System.Runtime
         {
             internal delegate*<void*, nuint, void*> Allocate;
             internal void* Context;
+#if ZERO_SDK
+            internal ulong Opened;
+#endif
 
             /// <summary>Puts back the allocator that was in effect (an object scope's, if any).</summary>
             public void Dispose()
             {
                 if (Allocate != null)
+                {
+#if ZERO_SDK
+                    Snapshot.Close(Opened, null, null, Allocate, Context);
+#endif
                     Set(Allocate, Context);
+                }
             }
         }
 
@@ -310,9 +453,14 @@ namespace System.Runtime
             {
                 delegate*<void*, nuint, void*> allocate = setting->Allocate;
                 void* context = setting->Context;
+                // Not for an object of the constructor's, nor of a fiber that
+                // runs while the constructor pauses.
+                bool next = TakeNextOnHeap(setting);
                 Set(null, null);
                 ((delegate*<void>)constructor)();
                 Set(allocate, context);
+                if (next)
+                    setting->NextOnHeap = true;
             }
             if (swapMarks != null)
                 swapMarks(marks);

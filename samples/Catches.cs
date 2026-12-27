@@ -97,11 +97,23 @@ public static class Program
     // Opaque to the compiler, so the checks happen when the program runs.
     [MethodImpl(MethodImplOptions.NoInlining)]
     static int Opaque(int value) => value;
+
+    static Exception Make(Func<string, Exception> make) => make("refused");
+
+    static void Refuse(Arena frame)
+    {
+        Arena.ObjectScope scope;
+        unsafe { scope = frame.OpenObjectScope(); } // SAFETY: the exception is used before the Reset
+        using (scope)
+            throw Make(static text => new InvalidOperationException(text));
+    }
     [MethodImpl(MethodImplOptions.NoInlining)]
     static object Boxed(object value) => value;
     [MethodImpl(MethodImplOptions.NoInlining)]
     static object[] Objects() => Words;
     static readonly object[] Things = [null!];
+    static readonly string[] NullText = [null!];
+    static readonly byte[][] NullBytes = [null!];
     [MethodImpl(MethodImplOptions.NoInlining)]
     static object[] RealObjects() => Things;
     static readonly string[][] WordRows = [null!];
@@ -220,8 +232,76 @@ public static class Program
         });
     // docs:end
 
+    // A callback registered in a Lazy's factory is the Catch.Run's around it.
+    static void DeferredInLazy()
+    {
+        int order = 0;
+        object gate = new();
+        Exception? error = Catch.Run(() =>
+        {
+            Catch.Defer(() => order = order * 10 + 1);
+            var ready = new Lazy<int>(() =>
+            {
+                Catch.Defer(() => order = order * 10 + 2);
+                return 5;
+            });
+            order = ready.Value - 5;
+            var failing = new Lazy<int>(() =>
+            {
+                Catch.Defer(() => order = order * 10 + 3);
+                lock (gate) throw new InvalidOperationException("no value");
+            });
+            order += failing.Value;
+        });
+        Check(error?.Message == "no value" && order == 321, "callbacks from Lazy factories run once, newest first");
+        // Locks taken in the factory are left first, as finally would.
+        bool held = true, outer = false;
+        object kept = new();
+        error = Catch.Run(() =>
+        {
+            Monitor.Enter(kept);
+            var failing = new Lazy<int>(() =>
+            {
+                Catch.Defer(() =>
+                {
+                    held = Monitor.IsEntered(gate);
+                    outer = Monitor.IsEntered(kept);
+                });
+                lock (gate) throw new InvalidOperationException("no value");
+            });
+            order = failing.Value;
+        });
+        Check(error?.Message == "no value" && !held && outer, "a factory's callback runs without the factory's lock");
+        if (Monitor.IsEntered(kept)) Monitor.Exit(kept);
+        // A file opened by a Catch.Run in a factory, with none around it.
+        string path = "catches-lazy.txt";
+        var opened = new Lazy<FileStream>(() =>
+        {
+            FileStream? file = null;
+            Catch.Run(() => file = new FileStream(path, FileMode.Create));
+            return file!;
+        });
+        opened.Value.WriteByte(1);
+        opened.Value.Dispose();
+        Check(File.ReadAllBytes(path).Length == 1, "a file opened in a factory is its owner's");
+        File.Delete(path);
+        order = 0;
+        error = Catch.Run(() =>
+        {
+            order = new Lazy<int>(() =>
+            {
+                Catch.Defer(() => order = 100);
+                return 7;
+            }).Value;
+        });
+        bool free = Monitor.TryEnter(gate);
+        if (free) Monitor.Exit(gate);
+        Check(error == null && order == 7 && free, "they are forgotten if nothing fails, and the lock is free");
+    }
+
     static void DeferredCleanup()
     {
+        DeferredInLazy();
         var slots = new SemaphoreSlim(1, 1);
         Exception? failure = WithSlot(slots, static () => throw new IOException("send"));
         Check(failure is IOException && slots.CurrentCount == 1
@@ -617,6 +697,48 @@ public static class Program
         Check(e is EncoderFallbackException low && low.Index == 1 && low.CharUnknown == '\uDC00',
             "strict UTF-32 counting rejects a lone low surrogate");
 
+        // Wrong arguments: a server must be able to go on after a null text.
+        e = Catch.Run(static () => { Numbers[0] = Encoding.UTF8.GetBytes(NullText[Opaque(0)]).Length; });
+        Check(e is ArgumentNullException && e.Message == "Value cannot be null. (Parameter 's')",
+            "Encoding.GetBytes of a null string throws ArgumentNullException");
+        e = Catch.Run(static () => { Words[0] = Encoding.UTF8.GetString(NullBytes[Opaque(0)]); });
+        Check(e is ArgumentNullException && e.Message == "Value cannot be null. (Parameter 'bytes')",
+            "and GetString of a null array");
+        e = Catch.Run(static () => { Words[0] = Encoding.UTF8.GetString(new byte[2], Opaque(1), 2); });
+        Check(e is ArgumentOutOfRangeException && e.Message
+            == "Index and count must refer to a location within the buffer. (Parameter 'bytes')",
+            "a range past the end of the bytes throws ArgumentOutOfRangeException");
+        e = Catch.Run(static () => { Numbers[0] = Encoding.UTF8.GetBytes("abc", 0, 3, new byte[Opaque(1)], 0); });
+        Check(e is ArgumentException && e is not ArgumentOutOfRangeException,
+            "a destination that is too small throws ArgumentException");
+
+        // The same for char's members that read from a string.
+        e = Catch.Run(static () => { Numbers[0] = char.IsDigit(NullText[Opaque(0)], 0) ? 1 : 0; });
+        Check(e is ArgumentNullException && e.Message == "Value cannot be null. (Parameter 's')",
+            "char.IsDigit of a null string throws ArgumentNullException");
+        e = Catch.Run(static () => { Numbers[0] = char.IsDigit("ab", Opaque(2)) ? 1 : 0; });
+        Check(e is ArgumentOutOfRangeException, "and an index past the end ArgumentOutOfRangeException");
+        e = Catch.Run(static () => { Numbers[0] = char.Parse("ab".Substring(Opaque(0))); });
+        Check(e is FormatException && e.Message == "String must be exactly one character long.",
+            "char.Parse of two characters throws FormatException");
+        e = Catch.Run(static () => { Numbers[0] = char.ConvertToUtf32("a\uD800b", Opaque(1)); });
+        Check(e is ArgumentException && e.Message == "Found a high surrogate char without a following low surrogate at index: 1."
+            + " The input may not be in this encoding, or may not contain valid Unicode (UTF-16) characters. (Parameter 's')",
+            "char.ConvertToUtf32 of a lone surrogate throws ArgumentException");
+        e = Catch.Run(static () => { Numbers[0] = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(new byte[Opaque(2)]); });
+        Check(e is ArgumentOutOfRangeException, "reading a number from too few bytes throws ArgumentOutOfRangeException");
+
+        // Checked conversions and multiplication, where the compiler calls
+        // a helper instead of testing a flag.
+        e = Catch.Run(static () => { Numbers[0] = checked((int)(Opaque(3) * 1e9)); });
+        Check(e is OverflowException, "a checked conversion of a double that is too big throws OverflowException");
+        e = Catch.Run(static () => { Numbers[0] = checked((int)(double.NaN * Opaque(1))); });
+        Check(e is OverflowException, "and of NaN");
+        e = Catch.Run(static () => { Numbers[0] = (int)checked((ulong)(Opaque(-3) * 1.0)); });
+        Check(e is OverflowException, "and of a negative one to ulong");
+        e = Catch.Run(static () => { Numbers[0] = (int)checked(long.MaxValue * (long)Opaque(2)); });
+        Check(e is OverflowException, "a checked multiplication of longs throws it too");
+
         // What .NET throws for encodings it has no data for, without an
         // encoding provider.
         e = Catch.Run(static () => { Words[0] = Encoding.GetEncoding(Words[0] + "windows-1252").WebName; });
@@ -720,10 +842,10 @@ public static class Program
         // What the library throws is .NET's exception, with .NET's message.
         byte[] four = { 1, 2, 3, 4 };
         e = Catch.Run(() => Convert.ToHexString(four, 3, 2));
-        Check(e is ArgumentOutOfRangeException && e.Message == "offset ('3') must be less than or equal to '2'. (Parameter 'offset')\nActual value was 3.",
+        Check(e is ArgumentOutOfRangeException && e.Message == "offset ('3') must be less than or equal to '2'. (Parameter 'offset')" + Environment.NewLine + "Actual value was 3.",
             "Convert.ToHexString past the end names offset, as .NET does");
         e = Catch.Run(() => Convert.ToHexStringLower(four, 0, -1));
-        Check(e is ArgumentOutOfRangeException && e.Message == "length ('-1') must be a non-negative value. (Parameter 'length')\nActual value was -1.",
+        Check(e is ArgumentOutOfRangeException && e.Message == "length ('-1') must be a non-negative value. (Parameter 'length')" + Environment.NewLine + "Actual value was -1.",
             "and a negative length");
         e = Catch.Run(() => Convert.ToHexString((byte[])null!));
         Check(e is ArgumentNullException && e.Message == "Value cannot be null. (Parameter 'inArray')",
@@ -873,6 +995,7 @@ public static class Program
         pending!.Wait();
         Check(e is IOException && pending.IsCompletedSuccessfully && !writing!.CanWrite && Length("catches-async.tmp") == AsyncWriteSize,
             "a file in use on the I/O thread is closed once its write is done");
+        writing!.Dispose(); // .NET's own is still open, and Windows deletes no open file
         File.Delete("catches-async.tmp");
 
         // A plain File handle is closed too, and every copy of it knows.
@@ -977,6 +1100,12 @@ public static class Program
         Check(error is IOException && failedCopies == 1, "Copy reports a missing source");
         e = Copy(Path, "copy.tmp");
         Check(e == null && Length("copy.tmp") == 3, "Copy copies");
+#if ZERO_DOTNET_BCL
+        // .NET's own stream above ("lost") is open until the GC finds it, and
+        // Windows deletes no open file.
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+#endif
         File.Delete(Path);
         File.Delete("copy.tmp");
 
@@ -1250,6 +1379,21 @@ public static class Program
         nuint usedAfter = gone.Frame.Used;
         gone.Scope.Dispose();
         Check(abandoned != null && gone.Frame.Used == usedAfter, "a throw out of an object scope closes it");
+        // The lambda in Refuse first runs in a scope that ends by a throw.
+        bool refused = true;
+        for (int i = 0; i < 3; i++)
+        {
+            Exception? refusal = Catch.Run(ref gone.Frame, static (ref Arena frame) => Refuse(frame));
+            refused &= refusal is InvalidOperationException && refusal.Message == "refused";
+            unsafe
+            {
+                // SAFETY: nothing from the arena is used after this. The fill
+                // is where the scope's objects were.
+                gone.Frame.Reset();
+                gone.Frame.AllocSpan<byte>(900).Fill(0xDD);
+            }
+        }
+        Check(refused, "a lambda first run in a scope that ends by a throw works after it");
         unsafe { gone.Frame.Destroy(); } // SAFETY: nothing from it is used after this
         unsafe { attempts.Destroy(); } // SAFETY: nothing from it is used after this
 
@@ -1459,22 +1603,22 @@ public static class Program
         Check(e is ArgumentNullException && e.Message == "Value cannot be null. (Parameter 'value')", "string.Contains(null) throws ArgumentNullException");
         // .NET 11's messages for these checks, with the value that was wrong.
         e = Catch.Run(() => abc.IndexOf(new System.Text.Rune('a'), -1));
-        Check(e?.Message == "startIndex ('-1') must be a non-negative value. (Parameter 'startIndex')\nActual value was -1.",
+        Check(e?.Message == "startIndex ('-1') must be a non-negative value. (Parameter 'startIndex')" + Environment.NewLine + "Actual value was -1.",
             "string.IndexOf(Rune) names a negative start as .NET does");
         e = Catch.Run(() => abc.IndexOf(new System.Text.Rune('a'), 4));
-        Check(e?.Message == "startIndex ('4') must be less than or equal to '3'. (Parameter 'startIndex')\nActual value was 4.",
+        Check(e?.Message == "startIndex ('4') must be less than or equal to '3'. (Parameter 'startIndex')" + Environment.NewLine + "Actual value was 4.",
             "string.IndexOf(Rune) names a start past the end as .NET does");
         e = Catch.Run(() => abc.LastIndexOf(new System.Text.Rune('a'), 3));
-        Check(e?.Message == "startIndex ('3') must be less than '3'. (Parameter 'startIndex')\nActual value was 3.",
+        Check(e?.Message == "startIndex ('3') must be less than '3'. (Parameter 'startIndex')" + Environment.NewLine + "Actual value was 3.",
             "string.LastIndexOf(Rune) names a start at the end as .NET does");
         e = Catch.Run(() => abc.LastIndexOf('c', 3, 4, StringComparison.OrdinalIgnoreCase));
-        Check(e?.Message == "startIndex ('3') must be less than '3'. (Parameter 'startIndex')\nActual value was 3.",
+        Check(e?.Message == "startIndex ('3') must be less than '3'. (Parameter 'startIndex')" + Environment.NewLine + "Actual value was 3.",
             "string.LastIndexOf(char) ignoring case names its start as .NET does");
         e = Catch.Run(() => abc.CopyTo(1, new char[5], 0, 3));
-        Check(e?.Message == "sourceIndex ('3') must be less than or equal to '2'. (Parameter 'sourceIndex')\nActual value was 3.",
+        Check(e?.Message == "sourceIndex ('3') must be less than or equal to '2'. (Parameter 'sourceIndex')" + Environment.NewLine + "Actual value was 3.",
             "string.CopyTo names a count past the end as .NET does");
         e = Catch.Run(() => abc.ToCharArray(-1, 1));
-        Check(e?.Message == "startIndex ('4294967295') must be less than or equal to '3'. (Parameter 'startIndex')\nActual value was 4294967295.",
+        Check(e?.Message == "startIndex ('4294967295') must be less than or equal to '3'. (Parameter 'startIndex')" + Environment.NewLine + "Actual value was 4294967295.",
             "string.ToCharArray compares a negative start as uint, as .NET does");
         // A throw from inside string.Join's enumerator, after the text has
         // outgrown its stack buffer: Join's native buffer is freed by this mark.

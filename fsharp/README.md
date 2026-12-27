@@ -7,7 +7,7 @@ What F# projects (`.fsproj` with `ZeroCSharp.Sdk`) compile against: a small FSha
 | `core/` | FSharp.Core: the prelude and attributes (from dotnet/fsharp, MIT); `LanguagePrimitives` with structural equality, comparison and hashing through interfaces instead of reflection; `FSharpFunc` and closures; `Option`, `ValueOption`, `Result`, `Choice`, `Ref`, `list`; `MatchFailureException`, which an incomplete match raises (with .NET's message); `Operators`, with ranges of any numeric type and `char`, the math functions (`sqrt`, `round`, `sin`, `pown`, ...) and `decimal`; `seq { }`, list and array comprehensions (`seqcore.fs`: what the compiler calls for them); the `Seq`, `List`, `Array` and `String` modules; `Map` and `Set`; `lazy` (`lazy.fs`, over zerocore's `System.Lazy<T>`); the span helpers in `span.fs` and the format types printf uses |
 | `core/map.fs`, `core/set.fs` | dotnet/fsharp's own, made by `core/adapt-mapset.py` (edit that, not them): the AVL trees and modules as they are, without serialization, debugger views and `IDictionary` |
 | `printf/` | `FSharp.Printf.dll`: `printf`, `printfn`, `eprintf`, `sprintf`, `Arena.Sprintf`, `failwithf`, `ksprintf` and the others |
-| `control/` | `FSharp.Control.dll` (in `ref/`, next to `BflatLib.dll`): `task`, `async`, `MailboxProcessor` (on lib's tasks and fibers), `lock` (on lib's `Monitor`), [`temporary { }`](../docs/how-to/memory/temporary-scopes.md) for synchronous SDK scopes, `arena frame { }` for an explicit arena |
+| `control/` | `FSharp.Control.dll` (in `ref/`, next to `BflatLib.dll`): `task`, `async`, `MailboxProcessor` (on lib's tasks and fibers), `lock` (on lib's `Monitor`), [`temporary { }`](../docs/memory/temporary/temporary-scopes.md) for synchronous SDK scopes, `arena frame { }` for an explicit arena |
 | `thoth/` | `Thoth.Json.dll` (in `ref/`): Thoth.Json.Core's decoders, encoders and codecs, made from its sources by `thoth/adapt-thoth.py` with the JSON type fixed (no generic virtual methods in zero mode), and `Thoth.Json.System.Text.Json`'s `Decode.fromString` and `Encode.toString` on lib's `JsonDocument` and `Utf8JsonWriter`. No `Uri`, `bigint` or enum decoders |
 | `shim/` | `System.Runtime.Extensions.dll`: `Tuple` (with .NET's `ToString`), `KeyValuePair`, `IStructuralEquatable`, `IList<T>`, `IAsyncResult` and `AsyncCallback` (which delegate types' `BeginInvoke` names) and attributes the F# compiler emits or looks up |
 
@@ -37,7 +37,50 @@ The SDK reports ZERO015 for a stack allocation inside a handler.
 types containing references. The address must be aligned for the destination
 type on targets that require alignment.
 
-Not there yet: `%A` (the compiler refuses it without reflection), `asin`/`acos`/`atan`/`sinh`/`cosh`/`tanh` (`Math.Asin` and the rest are there), `dict`, `Map`'s `IDictionary` view, and `try ... with` outside `async` and `task` (it compiles, but a raised exception ends the program; `Catch.result` gets it back, and inside `async` and `task` `try ... with` works, on lib's `Catch.Run`).
+Not there yet: `%A` (the compiler refuses it without reflection), `asin`/`acos`/`atan`/`sinh`/`cosh`/`tanh` (`Math.Asin` and the rest are there), `dict` and `Map`'s `IDictionary` view.
+
+`try ... with` and `try ... finally` work, with typed cases, `when` and `Failure`, in executables built with the SDK and in the Zero libraries they use ([Recover from errors](../docs/errors/recover-from-errors.md)). A program built with bflat directly skips them on a throw, except inside `async` and `task`, whose builders use `Catch.Run`. `Catch.result` returns an error as a value everywhere.
+
+## Arbitrary-precision integers
+
+Use `bigint` for integers beyond the range of `int64`. The type is an alias
+for `System.Numerics.BigInteger`. Write a literal such as
+`123456789012345678901234567890I`, convert a number with `bigint value`,
+or parse decimal text with `bigint.Parse(text)`.
+
+By default, `value.ToByteArray()` and `bigint bytes` use signed little-endian
+two’s complement. For example, `128I` needs a zero sign byte after `0x80`.
+The [F# example](../sdk/test/fixtures/fsbigint/Program.fs) shows how to
+select unsigned big-endian bytes in both directions. Negative values
+cannot be written unsigned. `TryWriteBytes` leaves a short destination
+unchanged and reports zero bytes written.
+
+Arithmetic allocates digit arrays. Use `use round = Temporary.Open()` or
+`use round = Temporary.Open(arena)` for [local calculations](../docs/memory/temporary/temporary-scopes-newer.md#count-the-digits-of-a-large-number).
+Keep the `bigint` results inside the round. A comparison or a digit count
+can leave it. Create long-lived integers before opening the scope.
+
+## Enums and multicast delegates
+
+Use `Enum.Parse<Access>("Read")`, `Enum.GetNames<Access>()`, `string value`
+or `value.ToString()` with a concrete enum. To run two handlers in order,
+use `Delegate.Combine(first, last) :?> Action<int>` and invoke the result.
+`Delegate.Remove` removes the last matching handler or group of handlers.
+The [F# example](../sdk/test/fixtures/fsenumevents/Program.fs) also checks
+flags and unsigned ordering of signed constants.
+
+Handlers can take `byref<'T>`, `outref<'T>` and `inref<'T>` parameters.
+Each handler receives the same storage. A change made through `byref` is
+visible to the next handler, even through an `inref` to the same variable.
+The last handler supplies the return value and the final `outref` value.
+
+The native SDK reads the compiled F# entry assembly and registers enum
+names and typed invokers at module initialization. Keep the concrete
+delegate type visible in the method that combines or removes handlers,
+for example by casting the result. Calls only in a referenced library,
+open generic types, by-reference returns and pointer signatures are outside
+this pass. The C64, Commander X16 and microcontroller builds omit module
+initializers. On .NET the same source uses the runtime's own APIs.
 
 ## How a program is built
 

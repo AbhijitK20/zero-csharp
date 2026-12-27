@@ -176,6 +176,10 @@ static partial class TemporaryCheck
         };
     }
 
+    static bool Clock(Op op) =>
+        op.OpCode.Code == Code.Ldsfld &&
+        op.Operand is FieldDefinition { IsInitOnly: true, FieldType: { Scope.Name: "BflatLib", FullName: "ITimeProvider" } };
+
     static bool Gate(Op op) =>
         op.OpCode.Code == Code.Ldsfld &&
         op.Operand is FieldDefinition { IsInitOnly: true, FieldType: GenericInstanceType t } &&
@@ -201,7 +205,8 @@ static partial class TemporaryCheck
                 // A split array stays in the round. F# builds char[] for
                 // Trim, while Roslyn loads a span over static data.
                 case Code.Ldtoken when !loop && IsCharData(op):
-                case Code.Newarr when !loop && op.Operand is TypeReference { MetadataType: MetadataType.Char }:
+                case Code.Newarr when !loop && op.Operand is TypeReference
+                    { MetadataType: MetadataType.Char or MetadataType.Byte }:
                 case Code.Stelem_I2 or Code.Ldelem_Ref when !loop:
                 case Code.Ldelem_Any when !loop && op.Operand is TypeReference { MetadataType: MetadataType.String }:
                 // Both compilers can load 42L as ldc.i4 followed by conv.i8.
@@ -227,7 +232,7 @@ static partial class TemporaryCheck
                     continue;
                 case Code.Initobj when op.Operand is TypeReference t && t.Scope.Name == "BflatLib":
                     continue;
-                case Code.Ldsfld when Gate(op) || (loop ? StaticHandler(op) : HttpInput(op)):
+                case Code.Ldsfld when Gate(op) || (loop ? StaticHandler(op) : Clock(op) || HttpInput(op)):
                     continue;
                 // Optimized fsc shares noncapturing continuations. Inspect
                 // the singleton's constructor and Invoke just like newobj.
@@ -249,16 +254,38 @@ static partial class TemporaryCheck
                     // fsc reads module-level gates and handlers through getters.
                     if (call is MethodDefinition { IsGetter: true, IsStatic: true, HasBody: true } getter &&
                         getter.Body.Instructions is [var load, var ret] &&
-                        (Gate(load) || (loop ? StaticHandler(load) : HttpInput(load))) && ret.OpCode.Code == Code.Ret)
+                        (Gate(load) || (loop ? StaticHandler(load) : Clock(load) || HttpInput(load))) && ret.OpCode.Code == Code.Ret)
                         continue;
+                    // A mutable F# counter captured by the guard and body is
+                    // a reference cell. Only scalar values cross its boundary.
+                    if (!loop && ScalarCell(call.DeclaringType) && call.HasThis &&
+                        (op.OpCode.Code == Code.Newobj && call.Name == ".ctor" && Takes(call, "!0") ||
+                         call.Name == "get_contents" && !call.HasParameters && call.ReturnType.FullName == "!0" ||
+                         call.Name == "set_contents" && Takes(call, "!0"))) continue;
+                    // CheckStep visits both the guard and the delayed body
+                    // through CheckFunction. Keep the loop in the same request.
+                    if (!loop && op.OpCode.Code == Code.Callvirt && IsLoop(call) &&
+                        call.Name == "While" && call.Parameters.Count == 2 &&
+                        op.Previous is { OpCode.Code: Code.Callvirt, Operand: MethodReference
+                            { DeclaringType: { Scope.Name: "FSharp.Control", FullName: TaskBuilder }, Name: "Delay" } } &&
+                        op.Previous.Previous is { } body && FunctionConstructor(body) != null) continue;
                     if (loop && LoopCall(call)) continue;
-                    if (!loop && HttpStatus(call)) continue;
+                    if (!loop && (HttpStatus(call) || MillisecondClock(call))) continue;
                     if (!loop && BufferedGet(call, true))
                     {
                         if (!DirectAwait(step, op, builder))
                             throw Unknown(step, op, "an HTTP request without a direct await or let!");
                         continue;
                     }
+                    // F# emits Array.zeroCreate<byte> for the local write buffer.
+                    if (!loop && op.OpCode.Code == Code.Call && call is GenericInstanceMethod
+                        {
+                            HasThis: false, Name: "ZeroCreate",
+                            DeclaringType: { FullName: "Microsoft.FSharp.Collections.ArrayModule",
+                                Scope: AssemblyNameReference { Name: "FSharp.Core" } },
+                            GenericArguments: [{ MetadataType: MetadataType.Byte }],
+                            ReturnType.FullName: "!!0[]"
+                        } && Takes(call, "System.Int32")) continue;
                     if (!loop && WholeFileAsync(call))
                     {
                         if (!DirectAwait(step, op, builder))
@@ -279,6 +306,8 @@ static partial class TemporaryCheck
                     if (type.Scope.Name == "System.Private.CoreLib" &&
                         type.FullName is "System.InvalidOperationException" or "System.OperationCanceledException" &&
                         call.Name == ".ctor") continue;
+                    if (!loop && op.OpCode.Code == Code.Newobj && type.Scope.Name == "System.Private.CoreLib" &&
+                        call.FullName == "System.Void System.IO.IOException::.ctor(System.String)") continue;
                     if (IsString(call) && call.Name == "Concat" &&
                         call.Parameters.All(p => p.ParameterType.MetadataType == MetadataType.String)) continue;
                     // A wait in a leaf helper suspends the same way as a
@@ -309,7 +338,7 @@ static partial class TemporaryCheck
                     // discarding an awaiter cannot enqueue anything.
                     if (!loop && type.Scope.Name == "BflatLib" && (type.FullName, call.Name) is
                         ("Temporary", "Delay") or
-                        ("Temporary/DelayAwaitable", "GetAwaiter" or "get_IsCompleted" or "GetResult"))
+                        ("Temporary/DelayAwaitable" or "Temporary/ProviderDelayAwaitable", "GetAwaiter" or "get_IsCompleted" or "GetResult"))
                         continue;
                     if (group && type.Scope.Name == "BflatLib" && type.FullName == "Temporary/Group" && call.Name == "Run")
                         continue;

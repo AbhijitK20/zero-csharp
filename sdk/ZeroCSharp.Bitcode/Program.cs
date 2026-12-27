@@ -35,6 +35,8 @@
 //                                               arguments (Qemu.cs)
 //   zero-bitcode thread-capture PROGRAM.dll DLL...  ZERO028: arenas and collections
 //                                               shared between threads (ThreadCapture.cs)
+//   zero-bitcode boxed-scopes ASSEMBLY.dll      ZERO040: dependency injection scopes
+//                                               copied to the heap (DependencyInjection.cs)
 //   zero-bitcode wasm-bitcode, wasm-link, wasm-run  a WebAssembly module, and
 //                                               running one with wasmtime (WasmBuild.cs)
 //
@@ -72,8 +74,11 @@ static class Program
                zero-bitcode c64-link OBJDIR NAME RUNTIME.c OUT.prg [--llvm-mos DIR]
                zero-bitcode cx16-link OBJDIR NAME RUNTIME.c OUT.prg [--llvm-mos DIR]
                zero-bitcode wasm-bitcode IN.dll OUTDIR CORE.dll [REF.dll...] [--feature:NAME=VALUE...] [--page] [--debug]
-               zero-bitcode reflect INPUT OUTPUT API [--entry] [--full] [@REFERENCES]
-               zero-bitcode native-loops RID ASSEMBLY OUTDIR CLANG [--fsharp | BFLAT ARGS]
+               zero-bitcode fsharp-proof-ref INPUT OUTPUT
+               zero-bitcode exception-methods ASSEMBLY.dll
+               zero-bitcode exception-libraries CORE OUTDIR @REFERENCES
+               zero-bitcode reflect INPUT OUTPUT API [--entry] [--full] [--fsharp] [--exceptions] [--no-reflection] [@REFERENCES]
+               zero-bitcode native-loops RID ASSEMBLY OUTDIR CLANG [--fsharp | --wrapped | BFLAT ARGS [--no-handlers]]
                zero-bitcode mac-loops OBJECT ASSEMBLY CLANG
                zero-bitcode wasm-loops OBJDIR...
                zero-bitcode wasm-link OBJDIR NAME RUNTIMEDIR OUT.wasm [--page] [--debug] [--wasi-sdk DIR]
@@ -81,8 +86,10 @@ static class Program
                zero-bitcode arm-bitcode IN.dll OUTDIR CORE.dll [REF.dll...]
                zero-bitcode arm-link OBJDIR NAME RUNTIMEDIR pico2|r4 QEMU.elf [BOARD.elf BOARD.uf2] [--arm DIR]
                zero-bitcode arm-ir FILE.ll...
-               zero-bitcode check-temporary ASSEMBLY.dll...
-               zero-bitcode temporary-loops ASSEMBLY.dll OUTPUT.dll|--diagnose-only CONTROL.dll
+               zero-bitcode compiler-caches CORE.dll OUTDIR ASSEMBLY.dll...
+               zero-bitcode temporary-contracts BflatLib.dll OUTPUT [DATA.dll SQLITE.dll POSTGRES.dll] [COMPRESSION.dll [HTTP.dll]] [MEMORYCACHE.dll]
+               zero-bitcode check-temporary ASSEMBLY.dll... [--references REFERENCE.dll...]
+               zero-bitcode temporary-loops ASSEMBLY.dll OUTPUT.dll|--diagnose-only CONTROL.dll [REFERENCE.dll...]
                zero-bitcode check-volatile ASSEMBLY.dll...
                zero-bitcode tools ilc|llvm-mos|arm|wasi-sdk|wasmtime
                zero-bitcode ll2air OUT.ll ASSEMBLY IN.ll...
@@ -100,6 +107,7 @@ static class Program
                zero-bitcode board-run BOARD.elf BOARD.uf2 [--serial PORT] [--timeout SECONDS] [-- ARG...]
                zero-bitcode qemu-run MACHINE PROGRAM.elf NAME [-- ARG...]
                zero-bitcode thread-capture PROGRAM.dll [REFERENCE.dll...]
+               zero-bitcode boxed-scopes ASSEMBLY.dll
         """;
 
     // @FILE: the arguments in FILE, separated by white space, "quoted" when
@@ -151,6 +159,9 @@ static class Program
             args = Expand(args);
             switch (args.FirstOrDefault())
             {
+                case "fsharp-proof-ref" when args.Length == 3:
+                    ProofReference.Write(args[1], args[2]);
+                    return 0;
                 case "ll2mos" when args.Length >= 3:
                     Ll2Mos.Run(args[1], args[2..]);
                     return 0;
@@ -176,7 +187,7 @@ static class Program
                     Tools.Command(args[1..]);
                     return 0;
                 case "c64-bitcode":
-                    C64.Bitcode(args[1..]);
+                    C64.Bitcode(args[1..], initializers: false);
                     return 0;
                 case "c64-link":
                     C64.Link(args[1..]);
@@ -186,6 +197,12 @@ static class Program
                     return 0;
                 case "wasm-bitcode":
                     WasmBuild.Bitcode(args[1..]);
+                    return 0;
+                case "exception-methods" when args.Length == 2:
+                    ExceptionRegions.ListProtectedMethods(args[1]);
+                    return 0;
+                case "exception-libraries" when args.Length >= 3:
+                    ExceptionRegions.RewriteLibraries(args[1], args[2], args[3..]);
                     return 0;
                 case "reflect":
                     Reflection.Build(args[1..]);
@@ -224,10 +241,20 @@ static class Program
                 case "feature-switches" when args.Length >= 2:
                     FeatureSwitches.Run(args[1..]);
                     return 0;
-                case "temporary-loops" when args.Length == 4:
-                    return TemporaryCheck.Run(args[1], args[2] == "--diagnose-only" ? null : args[2], args[3]);
+                case "temporary-loops" when args.Length >= 4:
+                    return TemporaryCheck.Run(args[1], args[2] == "--diagnose-only" ? null : args[2], args[3], args[4..]);
+                case "temporary-contracts" when args.Length is >= 3 and <= 9:
+                    TemporaryCheck.WriteContracts(args[1], args[2], args[3..]);
+                    return 0;
                 case "check-temporary" when args.Length >= 2:
-                    return args.Skip(1).Distinct().Any(file => TemporaryCheck.Run(file) != 0) ? 1 : 0;
+                    int split = Array.IndexOf(args, "--references");
+                    if (split == 1 || split == args.Length - 1) throw new ToolFailure("check-temporary", Usage);
+                    string[] references = split < 0 ? [] : args[(split + 1)..];
+                    return args[1..(split < 0 ? args.Length : split)].Distinct()
+                        .Any(file => TemporaryCheck.Run(file, references: references) != 0) ? 1 : 0;
+                case "compiler-caches":
+                    CompilerCaches.Command(args[1..]);
+                    return 0;
                 case "check-volatile" when args.Length >= 2:
                     VolatileFields.Check(args[1..]);
                     return 0;
@@ -269,6 +296,9 @@ static class Program
                     return Board.Run(args[1..]);
                 case "qemu-run":
                     return Qemu.Run(args[1..]);
+                case "boxed-scopes" when args.Length == 2:
+                    Reflection.WarnOfBoxes(args[1]);
+                    return 0;
                 case "thread-capture" when args.Length >= 2:
                     return global::ThreadCaptureCommand.Run(args[1], args[2..]);
                 default:

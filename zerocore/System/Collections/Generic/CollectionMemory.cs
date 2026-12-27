@@ -47,6 +47,17 @@ namespace System.Collections.Generic
         // copy's home is where objects go now, where the copy was made.
         internal CollectionHome MovedFrom(nint arena) => (nint)_context == arena ? Here() : this;
 
+        // From now on, this thread's objects come from here. Not for an
+        // interrupt (see Enter), which has none of its own to put back.
+        internal void Use()
+        {
+#if WASM && INTERRUPTS
+            if (System.Runtime.CatchFrames.InInterrupt)
+                return;
+#endif
+            System.Runtime.ObjectAllocator.Set(_allocate, _context);
+        }
+
         // Until Dispose, this thread's objects come from here.
         internal Scope Enter()
         {
@@ -102,6 +113,14 @@ namespace System.Collections.Generic
         void Copied(nint arena);
     }
 
+    // An object a collection is made of, such as a tree's node: a changed key
+    // in one is the collection's. Or one around a collection, which isn't
+    // reached another way.
+    internal interface ICollectionNode { }
+
+    // One that several collections can have at once: the immutable ones'.
+    internal interface ISharedNode : ICollectionNode { }
+
     // For CollectionMemory.CallUnderMark: a call it can make, whatever the
     // collection's type parameters are.
     internal unsafe interface ICallUnderMark
@@ -127,11 +146,43 @@ namespace System.Collections.Generic
             MarkedCall call;
             call.Target = target;
             call.State = state;
+            return Run(&RunMarked, System.Runtime.CompilerServices.Unsafe.AsPointer(ref call));
+        }
+
+        // Nothing outside the constructor can reach the collection yet.
+        // A mark lets it free just the storage it owns at the time of a
+        // throw, even after many resizes. No bookkeeping in Add or Resize.
+        internal static bool NeedsMark(CollectionHome home) =>
+            home.IsHeap && System.Runtime.CatchFrames.s_throw != null;
+
+        // The instance method group makes a private delegate on the heap.
+        // Release it on both paths. The entry point passed to Run must be
+        // non-generic (a shared generic method needs its context as well).
+        internal static Exception? Fill(Action<object> populate, object source)
+        {
+            var call = new Construction { Populate = populate, Source = source };
+            Exception? error = Run(&Populate, System.Runtime.CompilerServices.Unsafe.AsPointer(ref call));
+            System.Runtime.ObjectAllocator.FreeFromHeap(populate);
+            return error;
+        }
+
+        private struct Construction
+        {
+            internal Action<object> Populate;
+            internal object Source;
+        }
+
+        private static void Populate(void* state)
+        {
+            ref var call = ref System.Runtime.CompilerServices.Unsafe.AsRef<Construction>(state);
+            call.Populate(call.Source);
+        }
+
+        private static Exception? Run(delegate*<void*, void> body, void* argument)
+        {
             System.Runtime.CatchFrame mark;
-            mark.Saved = null;
-            mark.Handles = null;
-            mark.Inner = true;
-            System.Runtime.CatchFrames.RunInner(&mark, &RunMarked, System.Runtime.CompilerServices.Unsafe.AsPointer(ref call));
+            System.Runtime.CatchFrames.BeginInner(&mark, CollectionHome.Here());
+            System.Runtime.CatchFrames.RunInner(&mark, body, argument);
             return mark.Exception;
         }
 

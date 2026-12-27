@@ -50,6 +50,7 @@
 
 #nullable enable annotations
 using System;
+using System.Diagnostics.Contracts;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics.Mos;
@@ -197,7 +198,7 @@ public static partial class Fiber
         public byte* Guard;         // the guard page, the first whole page in it
         public ulong* Bottom;       // the stack's lowest bytes, just above the guard page: the pattern
         public nuint GuardSize;
-        public Record* Next;        // in the run queue, the sleepers or a channel's waiters
+        public Record* Next;        // in the one list it is on (Where)
         public long WakeAt;         // Clock.Monotonic, while sleeping; while waiting on input or
                                     // output, when that times out (0: never)
 #if ZERO_DOTNET
@@ -224,6 +225,7 @@ public static partial class Fiber
         public int Id;
         public bool Done;
         public bool Woken;          // by a channel, as opposed to closed
+        public Place Where;         // the list it is on, kept only where ListsChecked
 #if !ZERO_DOTNET
         public bool GuardHeap;      // this fiber's Arena.GuardHeapAllocations scope
 #endif
@@ -232,6 +234,88 @@ public static partial class Fiber
         public short Events;        // as poll(2) takes it,
         public short Revents;       // and what poll said
     }
+
+    // The lists a record can be on, each linked through Record.Next. So a
+    // record is on one at a time: putting it on a second, or on the same one
+    // twice, overwrites Next, and the fibers behind it are lost or run while
+    // they should wait. None: running, or not waiting for anything.
+    internal enum Place : byte { None, RunQueue, Sleepers, IoWaiters, IoReady, Channel, Pipe, Task }
+
+    // Whether Joins and Leaves check that. In the SDK's Debug builds
+    // (Zero.DebugChecks), ZERO_GUARDS=1, and the guard-page and test-hook
+    // builds of build.sh. Elsewhere a constant false: nothing is linked, and
+    // Where takes a byte of padding. Set by the build alone, since a record
+    // already on a list when checking began would have no Where.
+    static bool ListsChecked =>
+#if ZERO_GUARD_PAGES || ZERO_TEST_HOOKS
+        true;
+#else
+        Arena.DebugChecksFromBuild;
+#endif
+
+    // Called by the code that links f into a list, or unlinks it from one.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void Joins(Record* f, Place list)
+    {
+        if (ListsChecked)
+            Move(f, Place.None, list);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void Leaves(Record* f, Place list)
+    {
+        if (ListsChecked)
+            Move(f, list, Place.None);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void Move(Record* f, Place from, Place to)
+    {
+        unsafe
+        {
+            // SAFETY: a record its caller is linking or unlinking.
+            if (f->Where != from)
+                WrongList(f, to != Place.None ? " was put on " : " was taken off ", to != Place.None ? to : from);
+            f->Where = to;
+        }
+    }
+
+    // Stops the program: a mistake in lib/, not in the program. All the text
+    // is made here, in a method that doesn't return: scripts/no-alloc would
+    // count it against every method that moves a fiber, and warn SDK users
+    // about Timer.Stop in a handler (ZERO027).
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void WrongList(Record* f, string what, Place list = Place.None)
+    {
+        int id;
+        Place at;
+        unsafe
+        {
+            // SAFETY: as in Move.
+            id = f->Id;
+            at = f->Where;
+        }
+        Span<char> digits = stackalloc char[Fmt.MaxChars]; // int.ToString reads the culture
+        string text = "Fiber: " + (id == 0 ? "an async operation" : "fiber " + new string(digits.Slice(0, Fmt.Int(id, digits)))) + what;
+        if (list != Place.None)
+            text += Name(list);
+        if (list != Place.None || at != Place.None)
+            text += " while on " + Name(at);
+        Environment.FailFast(text + " (a mistake in the library's scheduler: please report it)");
+    }
+
+    static string Name(Place list) => list switch
+    {
+        Place.RunQueue => "the run queue",
+        Place.Sleepers => "the list of sleepers",
+        Place.IoWaiters => "the list waiting for input or output",
+        Place.IoReady => "the list whose input or output is ready",
+        Place.Channel => "a channel's waiters",
+        Place.Pipe => "a pipe's waiters",
+        Place.Task => "a task's waiters",
+        _ => "no list",
+    };
 
     // Someone waiting on input or output without a fiber: an async socket
     // operation (lib/Sockets.cs). Its record (from malloc, not a fiber's)
@@ -261,12 +345,32 @@ public static partial class Fiber
         public int AsyncWaiting;    // async operations among the IoWaiters, counted in Live too
     }
 
-    // poll(2), set by the code that first waits on input or output (the
-    // sockets in lib/Sockets.cs). A pointer, so that a program that uses
-    // fibers and no sockets doesn't link poll: DOS, microcontrollers and the
-    // C64 have none. Its array holds struct pollfd: { int fd; short events;
-    // short revents; }.
+    // The first socket or worker pipe wait installs poll(2). A program
+    // that only uses fibers doesn't need to link it. Each pollfd holds
+    // { int fd; short events; short revents; }.
     internal static delegate*<void*, nuint, int, int> Poll;
+
+    // revents uses the low bits only. Save a failed poll's errno in the
+    // record itself, since other fibers can change errno before it resumes.
+    // Only EINTR has no result. Fall back to EIO for an invalid errno.
+    [NoAlloc, NoThrow]
+    internal static short PollFailure(int error)
+    {
+        Contract.Ensures(error == 4 ? Contract.Result<short>() == 0 :
+            Contract.Result<short>() < 0);
+        Contract.Ensures(error < 1 || error > 32767 || error == 4 ||
+            Contract.Result<short>() == -error);
+        if (error == 4) return 0;
+        return error is > 0 and <= 32767 ? (short)-error : (short)-5;
+    }
+
+    // A worker still owns the job's buffers until it signals completion.
+    // Reading a blocking pipe or releasing those buffers would be unsafe.
+    internal static void CheckCompletionPipe(short revents)
+    {
+        if (revents < 0)
+            Environment.FailFast("Fiber.Run: poll failed on a worker completion pipe");
+    }
 
     // PollIO, set by the first WaitForIO. Run calls it through this pointer,
     // so a program that never waits on input or output doesn't carry its
@@ -593,6 +697,9 @@ public static partial class Fiber
 
                 if (f->Done)
                 {
+                    // Freed below: a list it's still on would keep its address.
+                    if (ListsChecked && f->Where != Place.None)
+                        WrongList(f, " ended");
                     Arena.FreeScratch(f->Scratch);
                     if (Arena.ThreadsChecked)
                         Arena.FreeClaims(f->Claims);
@@ -617,6 +724,7 @@ public static partial class Fiber
     // POLLIN, POLLOUT...), letting the others run. Returns what poll said,
     // or 0 outside a fiber, where the caller waits by itself. With a
     // deadline (Clock.Monotonic; 0: none), TimedOut once it has passed.
+    // A permanent poll failure returns the negated errno.
     internal static short WaitForIO(int fd, short events, long deadline = 0)
     {
         Scheduler* s = This;
@@ -641,6 +749,7 @@ public static partial class Fiber
         unsafe
         {
             // SAFETY: a parked fiber's record, or an IoWaiter's from malloc.
+            Joins(r, Place.IoWaiters);
             r->Fd = fd;
             r->Events = events;
             r->Revents = 0;
@@ -659,6 +768,7 @@ public static partial class Fiber
         {
             // SAFETY: *link is on the list.
             Record* r = *link;
+            Leaves(r, Place.IoWaiters);
             *link = r->Next;
             r->Next = null;
             s->IoWaiting--;
@@ -676,7 +786,7 @@ public static partial class Fiber
 
     // An async operation's record (r->Body its IoWaiter) waits for fd to be
     // ready for events, without a fiber: Ready is called, from Fiber.Run,
-    // when it is, or with TimedOut at the deadline, or Cancelled. The record
+    // when it is, or with TimedOut, Cancelled or a negative errno. The record
     // goes off the list before Ready is called, so Ready can wait again.
     internal static void WaitForIOAsync(Record* r, int fd, short events, long deadline = 0)
     {
@@ -725,6 +835,7 @@ public static partial class Fiber
             r->Revents = revents;
             if (r->Run == null)
             {
+                Joins(r, Place.IoReady);
                 r->Next = ready;
                 ready = r;
             }
@@ -755,6 +866,7 @@ public static partial class Fiber
                 Record* r = reversed;
                 reversed = r->Next;
                 r->Next = null;
+                Leaves(r, Place.IoReady);
 #if ZERO_DOTNET
                 // Real .NET: Body is a GC handle that keeps the operation
                 // alive while it waits; freed now (it sets Body again if
@@ -802,8 +914,8 @@ public static partial class Fiber
 
     // Asks poll which waiters' input or output is ready, and puts those back
     // in the run queue. With wait, waits until one is, or until the earliest
-    // sleeper's time; without, only looks. If poll fails (a socket closed
-    // under its waiter, say), every waiter goes back, to try again and find out.
+    // sleeper's time; without, only looks. A failed poll gives no readiness
+    // information. Still honor closes and deadlines before polling again.
     static void PollIO(Scheduler* s, bool wait)
     {
         unsafe
@@ -870,10 +982,15 @@ public static partial class Fiber
             if (timeout == -1 && TryInbox != null && TryInbox(count > 1))
                 return;
             int ready = Poll(fds, (nuint)count, timeout);
+            // The 6502 keyboard poll never fails and the C64 has no errno.
+            // Use EIO if a replacement poll nevertheless reports failure.
+            short failure = ready < 0
+                ? PollFailure(Mos6502.IsSupported ? 5 : *FileSystem.__errno_location())
+                : (short)0;
             if (wake >= 0 && ready > 0 && *(short*)(fds + n * 8 + 6) != 0)
                 Closing.Woken();
             bool closing = Closing.Any;
-            if (ready == 0 && !deadlines && !closing)
+            if (ready <= 0 && failure == 0 && !deadlines && !closing)
                 return;
             long now = deadlines ? Clock.Monotonic : 0;
             Record* done = null;
@@ -882,10 +999,12 @@ public static partial class Fiber
             while (*link != null)
             {
                 Record* f = *link;
-                short revents = ready < 0 ? (short)1 : ready == 0 ? (short)0 : *(short*)(fds + i * 8 + 6);
+                short revents = ready <= 0 ? (short)0 : *(short*)(fds + i * 8 + 6);
                 i++;
                 if (revents == 0 && f->WakeAt != 0 && f->WakeAt <= now)
                     revents = TimedOut;
+                if (revents == 0)
+                    revents = failure;
                 if (closing && Closing.Contains(f->Fd))
                     revents = Cancelled;
                 if (revents == 0)
@@ -1040,6 +1159,7 @@ public static partial class Fiber
         unsafe
         {
             // SAFETY: the sleepers are live fibers' records.
+            Joins(current, Place.Sleepers);
             current->WakeAt = Clock.Monotonic + milliseconds * 1_000_000;
             Record** link = &s->Sleepers;
             while (*link != null && (*link)->WakeAt <= current->WakeAt)
@@ -1111,6 +1231,7 @@ public static partial class Fiber
             {
                 Record* f = s->Sleepers;
                 s->Sleepers = f->Next;
+                Leaves(f, Place.Sleepers);
                 Enqueue(s, f);
             }
         }
@@ -1151,6 +1272,8 @@ public static partial class Fiber
         unsafe
         {
             // SAFETY: a parked fiber's record, which Park keeps alive.
+            if (ListsChecked && f == s->Current)
+                WrongList(f, " was woken while running");
             f->Woken = woken;
             s->Waiting--;
             Enqueue(s, f);
@@ -1173,6 +1296,7 @@ public static partial class Fiber
             if (*link == null)
                 return;
             *link = f->Next;
+            Leaves(f, Place.Sleepers);
             Enqueue(s, f);
         }
     }
@@ -1194,6 +1318,7 @@ public static partial class Fiber
         unsafe
         {
             // SAFETY: live fibers' records.
+            Joins(f, Place.RunQueue);
             f->Next = null;
             if (s->RunTail == null)
                 s->RunHead = f;
@@ -1208,6 +1333,10 @@ public static partial class Fiber
         unsafe
         {
             // SAFETY: live fibers' records.
+#if ZERO_TEST_HOOKS
+            if (FiberOrder.t_random)
+                BringForward(s);
+#endif
             Record* f = s->RunHead;
             if (f != null)
             {
@@ -1215,10 +1344,37 @@ public static partial class Fiber
                 if (s->RunHead == null)
                     s->RunTail = null;
                 f->Next = null;
+                Leaves(f, Place.RunQueue);
             }
             return f;
         }
     }
+
+#if ZERO_TEST_HOOKS
+    // Moves a random fiber to the front of the run queue.
+    static void BringForward(Scheduler* s)
+    {
+        unsafe
+        {
+            // SAFETY: live fibers' records, all on the run queue.
+            int count = 0;
+            for (Record* f = s->RunHead; f != null; f = f->Next)
+                count++;
+            int skip = FiberOrder.Pick(count);
+            if (skip == 0)
+                return;
+            Record* before = s->RunHead;
+            for (int i = 1; i < skip; i++)
+                before = before->Next;
+            Record* chosen = before->Next;
+            before->Next = chosen->Next;
+            if (s->RunTail == chosen)
+                s->RunTail = before;
+            chosen->Next = s->RunHead;
+            s->RunHead = chosen;
+        }
+    }
+#endif
 
     // Where a fiber starts, on its own stack (ZeroFiberStart calls it). It
     // never returns: the last switch leaves the stack for Run to free.
@@ -1540,6 +1696,7 @@ public sealed class FiberChannel<T>
                 return false;
             link = f->Next;
             f->Next = null;
+            Fiber.Leaves(f, Fiber.Place.Channel);
             return true;
         }
     }
@@ -1597,6 +1754,7 @@ public sealed class FiberChannel<T>
         unsafe
         {
             // SAFETY: parked fibers' records.
+            Fiber.Joins(f, Fiber.Place.Channel);
             f->Next = null;
             ref Fiber.Record* link = ref list;
             while (link != null)
@@ -1613,6 +1771,7 @@ public sealed class FiberChannel<T>
             Fiber.Record* f = list;
             list = f->Next;
             f->Next = null;
+            Fiber.Leaves(f, Fiber.Place.Channel);
             return f;
         }
     }
@@ -1788,6 +1947,7 @@ public sealed class Pipe
             unsafe
             {
                 // SAFETY: the current fiber's record, parked until woken.
+                Fiber.Joins(current, Fiber.Place.Pipe);
                 current->Next = null;
                 ref Fiber.Record* link = ref list;
                 while (link != null)
@@ -1808,6 +1968,7 @@ public sealed class Pipe
                 Fiber.Record* f = list;
                 list = f->Next;
                 f->Next = null;
+                Fiber.Leaves(f, Fiber.Place.Pipe);
                 Fiber.Wake(f, woken);
             }
         }
@@ -1856,3 +2017,80 @@ sealed class PipeStream : System.IO.Stream
     public override void SetLength(long value) => throw new NotSupportedException("a pipe has no length");
     protected override void Dispose(bool disposing) => _pipe.Close();
 }
+
+#if ZERO_TEST_HOOKS
+// Test-only (ZERO_TEST_HOOKS, see lib/TestHooks.cs): the scheduler mistakes
+// that Joins and Leaves must stop. samples/Guards.cs makes one per run.
+public static class FiberTestHooks
+{
+    static Fiber.Record* s_waiting;
+
+    static readonly Action<bool> s_wait = static sleeps =>
+    {
+        s_waiting = Fiber.CurrentRecord;
+        if (sleeps)
+            Fiber.Sleep(60_000);
+        else
+            Fiber.Park("FiberTestHooks: only a fiber can wait");
+    };
+
+    static readonly Action<int> s_wake = static times =>
+    {
+        for (int i = 0; i < times; i++)
+            Fiber.Wake(s_waiting, true);
+    };
+
+    static readonly Action<int> s_wakeItself = static _ => Fiber.Wake(Fiber.CurrentRecord, true);
+
+    // From now on this thread runs its ready fibers, and its async methods
+    // that can go on, in an order that depends only on the seed, instead of
+    // first come, first served. 0: in the usual order again. A program with
+    // no timers, input or output does the same each time with the same seed.
+    public static void RandomOrder(ulong seed)
+    {
+        FiberOrder.t_random = seed != 0;
+        FiberOrder.t_numbers = new SeededRandom(seed);
+    }
+
+    static readonly Action<int> s_endListed = static _ => Fiber.Joins(Fiber.CurrentRecord, Fiber.Place.Channel);
+
+    // Wakes a waiting fiber twice before it runs.
+    public static void WakeTwice() => WakeOther(sleeps: false, times: 2);
+
+    // Wakes a sleeping fiber as if it waited on a channel: it stays among
+    // the sleepers.
+    public static void WakeSleeping() => WakeOther(sleeps: true, times: 1);
+
+    static void WakeOther(bool sleeps, int times)
+    {
+        Fiber.Spawn(sleeps, s_wait);
+        Fiber.Spawn(times, s_wake);
+        Fiber.Run();
+    }
+
+    public static void WakeItself()
+    {
+        Fiber.Spawn(0, s_wakeItself);
+        Fiber.Run();
+    }
+
+    // Ends while still among a channel's waiters.
+    public static void EndListed()
+    {
+        Fiber.Spawn(0, s_endListed);
+        Fiber.Run();
+    }
+}
+
+// RandomOrder's state. In a class of its own: a static constructor beside
+// a [ThreadStatic] field makes its reads fail to compile for Windows.
+static class FiberOrder
+{
+    [ThreadStatic] internal static bool t_random;
+    [ThreadStatic] internal static SeededRandom t_numbers;
+
+    // A number from 0 to count - 1. With nothing to choose it takes none from
+    // the generator, so how often an idle thread looks doesn't matter.
+    internal static int Pick(int count) => count < 2 ? 0 : t_numbers.Next(count);
+}
+#endif

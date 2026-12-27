@@ -97,7 +97,7 @@ EOF
 rm -rf "$stage-packages"
 NUGET_PACKAGES=$PWD/$stage-packages dotnet pack "$stage/ZeroCSharp.Stories260K.csproj" -o sdk/feed -v:q -nologo
 # Pack Pipelines, Http, HttpServer and Authentication in dependency order.
-for library in Configuration Compression Logging MemoryCache Pipelines Http HttpServer Authentication Data Data.Sqlite Data.PostgreSql; do
+for library in Configuration Compression DependencyInjection Logging MemoryCache Pipelines Http HttpServer Authentication Data Data.Sqlite Data.PostgreSql; do
     id=ZeroCSharp.$library
     dest=sdk/$id/obj/stage
     rm -rf "$dest" && mkdir -p "$dest"
@@ -108,6 +108,15 @@ for library in Configuration Compression Logging MemoryCache Pipelines Http Http
     fi
     NUGET_PACKAGES=$PWD/$stage-packages dotnet pack "$dest/$id.csproj" -o sdk/feed -v:q -nologo
 done
+# The optional packages need the SDK to compile. Repack it with the
+# fingerprints of the assemblies that will actually ship alongside it.
+optional_refs=()
+for id in ZeroCSharp.Data ZeroCSharp.Data.Sqlite ZeroCSharp.Data.PostgreSql ZeroCSharp.Compression ZeroCSharp.Http ZeroCSharp.MemoryCache; do
+    optional_refs+=("sdk/$id/obj/stage/bin/Release/zero03/$id.dll")
+done
+dotnet "$payload/tools/zero-bitcode/zero-bitcode.dll" temporary-contracts "$payload/ref/BflatLib.dll" \
+    "$payload/tools/zero-bitcode/temporary-contracts.txt" "${optional_refs[@]}"
+dotnet pack sdk/ZeroCSharp.Sdk/ZeroCSharp.Sdk.csproj -o sdk/feed -v:q -nologo -p:ZeroSdkVersion="$version"
 # The standalone project also builds against the published SDK. Stage it
 # against this feed so the SDK and library match even for test versions.
 script=dotnet/ZeroCSharp.Script

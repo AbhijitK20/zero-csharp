@@ -41,7 +41,10 @@ namespace Microsoft.FSharp.Core
         let Failure message = Exception(message)
 
         [<CompiledName("FailurePattern")>]
-        let (|Failure|_|) (error: exn) = Some error.Message
+        let (|Failure|_|) (error: exn) =
+            // Only what failwith raises: not the types derived from Exception.
+            let failure = Type.GetTypeFromHandle((# "ldtoken !0" type(exn) : RuntimeTypeHandle #))
+            if error.GetType().Equals(failure) then Some error.Message else None
 
         [<CompiledName("KeyValuePattern")>]
         let (|KeyValue|) (keyValuePair: KeyValuePair<'T, 'U>) = (keyValuePair.Key, keyValuePair.Value)
@@ -1286,3 +1289,18 @@ namespace Microsoft.FSharp.Core
     [<StructuralEquality; NoComparison>]
     exception MatchFailureException of string * int * int with
         override _.Message = "The match cases were incomplete"
+
+    // fsc selects the entry point by the size of the literal. Keep large
+    // literals as decimal text until the target builds the integer.
+    [<AutoOpen>]
+    module NumericLiterals =
+        module NumericLiteralI =
+            let FromZero () = bigint.Zero
+            let FromOne () = bigint.One
+            let FromInt32 (value: int) = bigint value
+            let FromInt64 (value: int64) = bigint value
+            // A literal means the same in every culture. Not inlined, so the
+            // check of temporary scopes knows the call.
+            [<System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)>]
+            let FromString (value: string) =
+                bigint.Parse(value, System.Globalization.NumberFormatInfo.InvariantInfo)

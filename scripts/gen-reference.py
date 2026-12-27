@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate docs/reference/*.md from the public types in lib/*.cs.
+"""Generate docs/reference/library/*.md from the public types in lib/*.cs.
 
 Each page starts with the file's header comment, then lists the type's public members (and those of
 its public nested types) with their signatures as written and their /// comments. The pages are
@@ -13,14 +13,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / 'lib'
-OUT = ROOT / 'docs/reference'
+OUT = ROOT / 'docs/reference/library'
 WIDTH = 80
+GENERATED_NOTE = 'This page is generated from the source by `scripts/gen-reference.py`.'
 
 # Page order: (file, types documented on the page, page name, one-line description for the index).
 # The file can be a tuple of files, for partial classes split across them: the page's header comment
 # is the first file's, and a type's members come from every file, in order.
 PAGES = [
-    (('Temporary.cs', 'TemporaryAsync.cs'), ['Temporary'], 'temporary', 'Checked synchronous scopes, asynchronous handlers and child operations.'),
+    (('Temporary.cs', 'TemporaryAsync.cs'), ['Temporary', 'ITimeProvider'], 'temporary', 'Checked synchronous scopes, asynchronous handlers and child operations.'),
     (('Arena.cs', 'ArenaGuard.cs', 'ArenaDiagnostics.cs'), ['Arena', 'ArenaDiagnostics', 'PageProtection', 'NoEscapeAttribute'], 'arena', 'Growable bump allocator: allocation, scopes, reset, debug checks.'),
     ('Ownership.cs', ['OwnedAttribute', 'CheckOwnershipAttribute', 'OwnedElementsAttribute',
                       'BorrowedAttribute', 'BorrowedMutAttribute', 'BorrowedFromAttribute',
@@ -51,7 +52,7 @@ PAGES = [
     ('SafeHandles.cs', ['SafeFileHandle', 'SafeProcessHandle'], 'safe-handles', 'Pipes between programs, the null device, and started programs without a Process object.'),
     ('TextStreams.cs', ['TextReader', 'StreamReader', 'TextWriter', 'StreamWriter'], 'stream-reader', 'Text over a Stream: StreamReader and StreamWriter, UTF-8.'),
     ('Net.cs', ['IPAddress', 'IPEndPoint', 'EndPoint', 'Dns'], 'ipaddress', 'IP addresses, endpoints and name lookup (System.Net).'),
-    (('Sockets.cs', 'SocketsAsync.cs'), ['Socket', 'TcpListener', 'TcpClient', 'UdpClient', 'NetworkStream', 'SocketError', 'SocketException', 'AddressFamily', 'SocketType', 'ProtocolType', 'SocketFlags', 'SocketShutdown', 'SocketReceiveFromResult', 'UdpReceiveResult'], 'socket', 'TCP and UDP sockets that work with fibers (System.Net.Sockets).'),
+    (('Sockets.cs', 'SocketsAsync.cs', 'SocketProgress.cs'), ['Socket', 'TcpListener', 'TcpClient', 'UdpClient', 'NetworkStream', 'SocketError', 'SocketException', 'AddressFamily', 'SocketType', 'ProtocolType', 'SocketFlags', 'SocketShutdown', 'SocketReceiveFromResult', 'UdpReceiveResult'], 'socket', 'TCP and UDP sockets that work with fibers (System.Net.Sockets).'),
     ('CryptoHashes.cs', ['SHA256', 'SHA384', 'SHA512', 'HMACSHA256', 'HMACSHA384', 'HMACSHA512', 'IncrementalHash', 'HKDF', 'HashAlgorithmName', 'CryptographicOperations'], 'hashes', 'SHA-2 hashes, HMAC, HKDF and constant-time comparison (System.Security.Cryptography).'),
     ('CryptoChaCha.cs', ['ChaCha20Poly1305', 'AuthenticationTagMismatchException'], 'chacha20poly1305', 'Encryption with authentication: ChaCha20-Poly1305 (RFC 8439).'),
     ('CryptoAes.cs', ['AesGcm'], 'aesgcm', 'Encryption with authentication: AES-GCM, in constant time.'),
@@ -323,7 +324,7 @@ def page(number, filenames, types, slug):
     sources = ', '.join(f'[`lib/{f}`](https://github.com/OnurGumus/zero-csharp/blob/master/lib/{f})' for f in filenames)
     out = [f'---\ntitle: {title}\nindex: {number + 1}\n---\n', f'# {title}\n',
            f'Source: {sources}\n',
-           'This page is generated from the source by `scripts/gen-reference.py`.\n']
+           GENERATED_NOTE + '\n']
     intro = header_comment(lines)
     if intro:
         out.append(intro + '\n')
@@ -362,10 +363,14 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     for old in OUT.glob('*.md'):
         old.unlink()
-    index = ['---\ntitle: Reference\nindex: 0\n---\n', '# Reference\n',
+    # The pages were in docs/reference/ once. A checkout that built them there would publish them twice.
+    for old in OUT.parent.glob('*.md'):
+        if GENERATED_NOTE in old.read_text(encoding='utf-8'):
+            old.unlink()
+    index = ['---\ntitle: Library API\nindex: 0\n---\n', '# Library API\n',
              'One page per type in `lib/`, the library zero-mode programs build on. The pages are generated '
-             'from the source and its `///` comments. For how the pieces fit together, start with the '
-             '[concepts](../concepts/index.html).\n',
+             'from the source and its `///` comments. For how to use these types, start with '
+             '[Memory](../../memory/index.html) and the [guides](../../guides/index.html).\n',
              '| Type | What it is |', '|---|---|']
     for number, (filename, types, slug, summary) in enumerate(PAGES):
         (OUT / f'{slug}.md').write_text(page(number, filename, types, slug), encoding='utf-8')

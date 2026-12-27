@@ -128,7 +128,11 @@ The site is `docs/`, built by `scripts/build-docs.py` into `output/`, deployed f
 - C# lines at most 80 columns. F# twins go in the `fs-alt` tabs next to the C#.
 - Start with the problem the feature solves, then how it fixes it, then the API. Use ASCII
   diagrams (```` ```text ````, ≤ 80 columns) for memory layouts and before/after states.
-- `docs/reference/` is generated from `lib/` `///` comments and is not committed.
+- Pages are sorted by topic, never by type (no "concepts" or "how-to" sections). The sections and their
+  groups are in `scripts/doc_sections.py`. A section's `index.md` explains the topic and lists all of its
+  pages: a new page needs a row there and an `index: <n>` of its own. Extend a page before adding one; a
+  page that moves needs a line in `docs/redirects.txt`.
+- `docs/reference/library/` is generated from `lib/` `///` comments and is not committed.
 - `docs/llama-plan.md` and `docs/uefi-plan.md` are private notes: never commit or publish them.
 
 ## Git and pull requests
@@ -139,7 +143,8 @@ The site is `docs/`, built by `scripts/build-docs.py` into `output/`, deployed f
 - `master` needs a pull request whose "all tests" check passed; it need not be up to date with
   `master`. `gh pr merge N --merge` merges at once (there is no merge queue: GitHub has them only
   for repositories an organization owns). A macOS job "cancelled" with no steps (no runner) fails
-  "all tests", so rerun it (`gh run rerun <id> --failed`) before merging.
+  "all tests", so rerun it (`gh run rerun <id> --failed`) before merging. The SDK's tests have a
+  check of their own, "all SDK tests" (`sdk.yml`): wait for it too.
 - Two pull requests that pass alone can fail together. When merging several that touch shared
   budgets (Guards, C64/R4 sizes), `gh pr update-branch` the next one and wait for CI, or check
   `master`'s run after each merge.

@@ -1,5 +1,5 @@
 // Test: fibers, channels, pipes, timers and task { } from F#, the parts
-// docs/how-to/concurrency/use-fibers.md shows next to Fibers.cs's, Tasks.cs's and
+// docs/guides/concurrency/use-fibers.md shows next to Fibers.cs's, Tasks.cs's and
 // Timers.cs's (and the async file and Catch examples of the files and errors
 // pages). Exit code = number of failed checks. The SDK's tests
 // (fsharp_doc_samples) build it as an F# zero project's Program.fs and compare
@@ -144,7 +144,8 @@ let timer = new System.Timers.Timer(20.0)
 let ticks = ref 0
 timer.Elapsed.Add(fun _ ->
     ticks.Value <- ticks.Value + 1
-    printfn "tick %d" ticks.Value
+    Console.Write("tick ")
+    Console.WriteLine(ticks.Value)
     if ticks.Value = 5 then timer.Stop())
 timer.Start()
 Fiber.Run()
@@ -260,11 +261,13 @@ let work (token: CancellationToken) =
     }
 // docs:end
 
+// docs:fail-late
 let failLate (message: string) : Task =
     task {
         do! Task.Delay(5)
         raise (IOException(message))
     }
+// docs:end
 
 let main =
     task {

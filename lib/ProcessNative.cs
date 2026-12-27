@@ -59,14 +59,17 @@ static class ProcessNative
     [DllImport("libc")] static unsafe extern int sigemptyset(void* set);
     [DllImport("libc")] static unsafe extern int sigaddset(void* set, int signal);
     [DllImport("libc", EntryPoint = "fcntl")] static unsafe extern int LinuxFcntl(int fd, int command, int argument);
-    [DllImport("*", EntryPoint = "ZeroFcntl")] static unsafe extern int NativeFcntl(int fd, int command, int argument);
+    // The helper library's own functions, through NativeResolver as "libc":
+    // NativeAOT links a "*" import into the program, where they aren't.
+    [DllImport("libc", EntryPoint = "ZeroFcntl")] static unsafe extern int NativeFcntl(int fd, int command, int argument);
     static unsafe int ZeroFcntl(int fd, int command, int argument)
     {
         unsafe { return OperatingSystem.IsLinux() ? LinuxFcntl(fd, command, argument) : NativeFcntl(fd, command, argument); } // SAFETY: plain numbers
     }
-    static int ZeroSpawn(byte* commandLine, byte* environment, byte* directory, int* stdio, int flags, int* exitFd, int* windowsError) => -1;
-    static int ZeroExitCode(int exitFd, int* code) => -1;
-    static int ZeroTerminate(int exitFd, int code) => -1;
+    // libzerocompat.dll's: only called where Windows is true.
+    [DllImport("libc")] static unsafe extern int ZeroSpawn(byte* commandLine, byte* environment, byte* directory, int* stdio, int flags, int* exitFd, int* windowsError);
+    [DllImport("libc")] static unsafe extern int ZeroExitCode(int exitFd, int* code);
+    [DllImport("libc")] static unsafe extern int ZeroTerminate(int exitFd, int code);
 #else
     [DllImport("libc")] static unsafe extern int fork();
     [DllImport("libc")] static unsafe extern int execve(byte* path, byte** argv, byte** envp);
@@ -266,7 +269,7 @@ static class ProcessNative
         return 0;
     }
 
-    // Waits until fd is ready for events: 0, -2 at the deadline, -3 if the
+    // Waits until fd is ready for events: 0, -1 on error, -2 at the deadline, -3 if the
     // token was canceled. In a fiber the others run meanwhile.
     internal static int Wait(int fd, short events, long deadline, CancellationToken token)
     {
@@ -282,9 +285,18 @@ static class ProcessNative
             registration.Dispose();
             if (revents == Fiber.Cancelled || token.IsCancellationRequested)
                 return -3;
+            if (revents < 0)
+                return PollError(revents);
             return revents == Fiber.TimedOut ? -2 : 0;
         }
-        return PollHere(fd, -1, events, deadline, token) == 0 ? -2 : token.IsCancellationRequested ? -3 : 0;
+        int ready = PollHere(fd, -1, events, deadline, token);
+        return ready < 0 ? ready : ready == 0 ? -2 : 0;
+    }
+
+    static int PollError(short result)
+    {
+        unsafe { *__errno_location() = -result; } // SAFETY: the calling thread's errno
+        return -1;
     }
 
     // Outside a fiber: poll on one or two fds (b may be -1) until one is
@@ -318,7 +330,7 @@ static class ProcessNative
                 if (token.IsCancellationRequested)
                     return -3;
                 if (ready < 0 && Errno != EINTR)
-                    return 3; // let the reads find out what's wrong
+                    return -1;
                 if (ready > 0)
                     return (((short*)&fds[0])[3] != 0 ? 1 : 0) | (count == 2 && ((short*)&fds[1])[3] != 0 ? 2 : 0);
             }
@@ -386,6 +398,8 @@ static class ProcessNative
         }
         if (token.IsCancellationRequested)
             return -3;
+        if (first < 0 || second.Revents < 0)
+            return PollError(first < 0 ? first : second.Revents);
         bool aReady = first != 0 && first != Fiber.Cancelled && first != Fiber.TimedOut;
         bool bReady = second.Revents != 0 && second.Revents != Fiber.Cancelled && second.Revents != Fiber.TimedOut;
         if (!aReady && !bReady)

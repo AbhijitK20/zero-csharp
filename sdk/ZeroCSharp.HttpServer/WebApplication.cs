@@ -118,11 +118,13 @@ public sealed class WebApplication : IDisposable, IHasCollectionHome
     // Construct the adapter in a separate method. Otherwise the compiler
     // can allocate the closure at method entry, before we enter _home.
     static Func<HttpContext, IResult> Adapt(Func<string> handler) =>
-        _ => Results.Text(handler());
+        _ => Results.Text(NotNull(handler()));
     static Func<HttpContext, IResult> Adapt(Func<IResult> handler) =>
         _ => handler();
     static Func<HttpContext, IResult> Adapt(Func<HttpContext, string> handler) =>
-        context => Results.Text(handler(context));
+        context => Results.Text(NotNull(handler(context)));
+    // Status 500, as in ASP.NET Core. Results.Text(null) is an empty reply.
+    static string NotNull(string text) => text ?? throw new InvalidOperationException("The handler returned null.");
     static Func<HttpContext, IResult> Adapt(Func<HttpContext, Task<IResult>> handler) =>
         context => handler(context).Result;
 
@@ -201,7 +203,8 @@ public sealed class WebApplication : IDisposable, IHasCollectionHome
         using var home = _home.Enter();
         BuildPipeline();
         // Retain only the bound socket, never the caller's address.
-        var listener = new TcpListener(address, port);
+        // IPv6Any takes IPv4 too, as ASP.NET Core's server does.
+        var listener = address.Equals(IPAddress.IPv6Any) ? TcpListener.Create(port) : new TcpListener(address, port);
         listener.Start();
         _server = listener.Server;
         Port = ((IPEndPoint)listener.LocalEndpoint).Port;

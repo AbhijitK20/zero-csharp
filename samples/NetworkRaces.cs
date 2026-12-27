@@ -1,5 +1,6 @@
 // Test: the cross-thread close races in lib/Sockets.cs and lib/Catch.cs, and
-// Arena.PageProtection's setup (lib/ArenaGuard.cs), each
+// Arena.PageProtection's setup (lib/ArenaGuard.cs) and object scopes' records
+// (lib/Arena.cs), each
 // forced to happen by a hook (lib/TestHooks.cs) instead of waited for.
 // Only built with ZERO_TEST_HOOKS=1 (./build.sh sets it up; test.sh passes it
 // on): without it the hooks aren't in lib/, and this prints that it did
@@ -134,6 +135,77 @@ public static class Program
         Section("Guard pages set up once, two threads turning them on");
     }
 
+    // ---- 0b. Object scopes opened by several threads at once ----
+
+    static int s_takeArmed, s_listTaken, s_listBusy, s_scopeOpened;
+
+    // On the first thread to open a scope once armed.
+    static void ScopeListTaken()
+    {
+        if (Interlocked.Exchange(ref s_takeArmed, 0) == 0)
+            return;
+        Raise(ref s_listTaken);
+        WaitFor(ref s_listBusy, 2000);
+    }
+
+    static void ScopeListBusy()
+    {
+        if (Interlocked.Exchange(ref s_listBusy, 1) == 0)
+            WaitFor(ref s_scopeOpened, 2000);
+    }
+
+    static void OpenAndClose(int times)
+    {
+        var arena = Arena.Create();
+        unsafe
+        {
+            // SAFETY: nothing is allocated in the scopes
+            for (int i = 0; i < times; i++)
+                using (arena.OpenObjectScope()) { }
+            arena.Destroy();
+        }
+    }
+
+    // A thread that found the list of records empty, because another had it
+    // at that moment, made a record. They are never freed: the list grew for
+    // as long as the program ran, and each scope took longer to open.
+    static void ScopeRecordsReused()
+    {
+        var arena = Arena.Create();
+        var other = Task.RunOnThread(static () =>
+        {
+            if (WaitFor(ref s_listTaken, 5000))
+                OpenAndClose(1);
+        });
+        unsafe
+        {
+            // SAFETY: nothing is allocated in the scopes; static methods
+            using (arena.OpenObjectScope())
+            using (arena.OpenObjectScope())
+            using (arena.OpenObjectScope()) { } // three records for the list
+            int made = Volatile.Read(ref ArenaTestHooks.ScopeRecordsMade);
+            ArenaTestHooks.ScopeListTaken = &ScopeListTaken;
+            ArenaTestHooks.ScopeListBusy = &ScopeListBusy;
+            Raise(ref s_takeArmed);
+            using (arena.OpenObjectScope())
+            {
+                Raise(ref s_scopeOpened);
+                other.Wait();
+            }
+            ArenaTestHooks.ScopeListTaken = null;
+            ArenaTestHooks.ScopeListBusy = null;
+            Check("the other thread found the list taken", Flag(ref s_listBusy));
+            Check("and reused a record", Volatile.Read(ref ArenaTestHooks.ScopeRecordsMade) == made);
+
+            // Not forced: threads that give up waiting may make a few.
+            Parallel.For(0, 8, static _ => OpenAndClose(20000));
+            Check("160,000 scopes on 8 threads share their records",
+                Volatile.Read(ref ArenaTestHooks.ScopeRecordsMade) - made < 200);
+            arena.Destroy();
+        }
+        Section("Object scopes on several threads reuse their records");
+    }
+
     // ---- 1. Wakes.Woken: a byte written between its read and its clear ----
 
     static void WriteBetween() => SocketTestHooks.WakeAll(); // a Close on another thread, at that moment
@@ -163,6 +235,57 @@ public static class Program
             return;
         Raise(ref s_reached);               // this thread has no wake pipe yet
         WaitFor(ref s_go, 10000);           // the other thread closes the socket now
+    }
+
+    static void ReadBeforeWriteError()
+    {
+        using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        Check("write reset after read timeout",
+            SocketTestHooks.KeepWriteError(new NetworkStream(socket), SocketError.TimedOut));
+        Check("write reset after read cancellation",
+            SocketTestHooks.KeepWriteError(new NetworkStream(socket), SocketError.OperationAborted));
+    }
+
+    // Use the real blocking and fiber waits without relying on a remote
+    // host to ignore packets or a local listen backlog to fill.
+    static void PendingConnect()
+    {
+        using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        var address = new IPEndPoint(IPAddress.Loopback, 0);
+        socket.Bind(address);
+        socket.Listen();
+        SocketTestHooks.HoldConnect = true;
+        long start = Environment.TickCount64;
+        bool connected = socket.TryConnect(address, 50, out SocketError error);
+        long elapsed = Environment.TickCount64 - start;
+        SocketTestHooks.HoldConnect = false;
+        Check("pending connect times out", !connected && !socket.Connected && error == SocketError.TimedOut);
+        Check("waited for the connect deadline", elapsed >= 45 && elapsed < 5000);
+    }
+
+    static void PermanentPollError()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var near = Connected(listener, out TcpClient far);
+        listener.Stop();
+        using (far)
+        {
+            // Both wait forever for input. A failed poll must complete each
+            // once, without treating stale bits as permission to retry I/O.
+            var stream = far.GetStream();
+            var pending = stream.ReadAsync(new byte[1]);
+            SocketTestHooks.FailPoll(true);
+            Fiber.Spawn(near.Client!, static socket =>
+            {
+                int n = socket.Receive(new byte[1], SocketFlags.None, out SocketError error);
+                Check("sync poll failure", n == 0 && error == SocketError.InvalidArgument);
+            });
+            Fiber.Run();
+            SocketTestHooks.FailPoll(false);
+            Check("async poll failure", pending.IsCompleted && pending.Result == 0 &&
+                stream.Error == SocketError.InvalidArgument);
+        }
     }
 
     static void ClosedBeforeFirstWait()
@@ -446,6 +569,37 @@ public static class Program
         Section("Renew and the linger time");
     }
 
+    // ---- 9. Closed while it looks at an address of the other family ----
+
+    static Socket? s_looking;
+
+    static void CloseLooking() => s_looking!.Close();
+
+    // Without IPv6 in the system, the socket is an IPv4 one.
+    static IPEndPoint OtherFamily(Socket socket) => new IPEndPoint(
+        socket.AddressFamily == AddressFamily.InterNetwork ? IPAddress.IPv6Loopback : IPAddress.Loopback, 9);
+
+    static void ClosedBeforeDualMode()
+    {
+        s_looking = new Socket(SocketType.Stream, ProtocolType.Tcp);
+        IPEndPoint address = OtherFamily(s_looking);
+        unsafe { SocketTestHooks.OtherFamily = &CloseLooking; } // SAFETY: a static method, taken out again below
+        bool connected = true;
+        SocketError error = SocketError.Success;
+        Exception? thrown = Catch.Run(() => connected = s_looking.TryConnect(address, out error));
+        Check($"TryConnect says it's closed ({thrown?.Message}, {(int)error})", thrown == null && !connected && error == SocketError.OperationAborted);
+        // By name, an address that the socket can't use: here IPv6's.
+        s_looking = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        thrown = Catch.Run(() => connected = s_looking.TryConnect("::1", 9, out error));
+        Check($"and so by name ({thrown?.Message}, {(int)error})", thrown == null && !connected && error == SocketError.OperationAborted);
+        s_looking = new Socket(SocketType.Dgram, ProtocolType.Udp);
+        address = OtherFamily(s_looking);
+        thrown = Catch.Run(() => { s_looking.SendTo(new byte[1], address); });
+        Check($"SendTo throws that ({thrown?.Message})", thrown is ObjectDisposedException);
+        unsafe { SocketTestHooks.OtherFamily = null; } // SAFETY: no address is being looked at
+        Section("Closed as it looks at an address of the other family");
+    }
+
     static void CancelLookup()
     {
         Arena.PageProtection = PageProtection.UseAfterFree;
@@ -475,14 +629,30 @@ public static class Program
     public static int Main()
     {
         GuardPagesSetUpOnce(); // first: before anything sets guard pages up
+        ScopeRecordsReused();
         WokenLosesNoWake();
         ClosedBeforeFirstWait();
         ClosedBeforeFirstPoll();
+        Fiber.Spawn(0, static _ =>
+        {
+            Check("failed poll never completes a connect", SocketTestHooks.RetryFailedPoll(false));
+            Check("deadline survives failed poll", SocketTestHooks.RetryFailedPoll(true));
+        });
+        Fiber.Run();
+        PermanentPollError();
+        ReadBeforeWriteError();
+        Check("only an empty send may return zero", SocketTestHooks.RejectZeroSend());
+        Section("Socket progress");
+        PendingConnect();
+        Fiber.Spawn(0, static _ => PendingConnect());
+        Fiber.Run();
+        Section("Pending connect deadline");
         TakenWhileACallFinishes();
         RenewWhileTaken();
         RenewWhileClosing();
         RenewKeepsOwnership();
         RenewKeepsLinger();
+        ClosedBeforeDualMode();
         CancelLookup();
         return s_failures;
     }

@@ -1,4 +1,8 @@
 ok   a callback that returns gives null
+ok   callbacks from Lazy factories run once, newest first
+ok   a factory's callback runs without the factory's lock
+ok   a file opened in a factory is its owner's
+ok   they are forgotten if nothing fails, and the lock is free
 ok   a semaphore slot comes back once after failure or success
 ok   deferred cleanup runs newest first and preserves the original throw
 ok   cancellation is once only even after record reuse
@@ -92,6 +96,19 @@ ok   strict UTF-16 counts a partial code unit in the fallback index
 ok   strict UTF-16 reports the odd byte
 ok   strict UTF-32 reports all four bytes of an invalid scalar
 ok   strict UTF-32 counting rejects a lone low surrogate
+ok   Encoding.GetBytes of a null string throws ArgumentNullException
+ok   and GetString of a null array
+ok   a range past the end of the bytes throws ArgumentOutOfRangeException
+ok   a destination that is too small throws ArgumentException
+ok   char.IsDigit of a null string throws ArgumentNullException
+ok   and an index past the end ArgumentOutOfRangeException
+ok   char.Parse of two characters throws FormatException
+ok   char.ConvertToUtf32 of a lone surrogate throws ArgumentException
+ok   reading a number from too few bytes throws ArgumentOutOfRangeException
+ok   a checked conversion of a double that is too big throws OverflowException
+ok   and of NaN
+ok   and of a negative one to ulong
+ok   a checked multiplication of longs throws it too
 ok   Encoding.GetEncoding with a name it doesn't know throws ArgumentException
 ok   with "utf-7", NotSupportedException
 ok   and with its alias "x-unicode-2-0-utf-7"
@@ -177,6 +194,7 @@ ok   an array longer than Array.MaxLength throws OutOfMemoryException
 ok   and so does a string longer than the longest (arm64 .NET: OverflowException)
 ok   but a negative length is a bug: OverflowException, as .NET
 ok   a throw out of an object scope closes it
+ok   a lambda first run in a scope that ends by a throw works after it
 ok   a throw inside lock (a Lock) leaves the lock
 ok   and inside lock on an object (Monitor)
 ok   a lock held before Catch.Run stays held, once

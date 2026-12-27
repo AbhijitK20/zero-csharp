@@ -13,19 +13,18 @@ namespace System.Text
 
         public override int GetMaxByteCount(int charCount)
         {
-            if (charCount < 0 || charCount == 0x7FFFFFFF)
-                Environment.FailFast("ArgumentOutOfRangeException: charCount");
+            CheckMax(charCount, 0x7FFFFFFF, Failure.TooManyChars, nameof(charCount));
             return charCount + 1;
         }
 
         public override int GetMaxCharCount(int byteCount)
         {
             if (byteCount < 0)
-                Environment.FailFast("ArgumentOutOfRangeException: byteCount");
+                Fail(Failure.Negative, nameof(byteCount));
             return byteCount;
         }
 
-        internal override int Encode(char* chars, int charCount, byte* bytes, int capacity)
+        internal override int Encode(char* chars, int charCount, byte* bytes, int capacity, int at)
         {
             if (capacity >= 0)
             {
@@ -37,7 +36,7 @@ namespace System.Text
             return charCount;
         }
 
-        internal override int Decode(byte* bytes, int byteCount, char* chars, int capacity)
+        internal override int Decode(byte* bytes, int byteCount, char* chars, int capacity, int at)
         {
             if (capacity >= 0)
             {
@@ -64,19 +63,18 @@ namespace System.Text
 
         public override int GetMaxByteCount(int charCount)
         {
-            if (charCount < 0 || charCount == 0x7FFFFFFF)
-                Environment.FailFast("ArgumentOutOfRangeException: charCount");
+            CheckMax(charCount, 0x7FFFFFFF, Failure.TooManyChars, nameof(charCount));
             return charCount + 1;
         }
 
         public override int GetMaxCharCount(int byteCount)
         {
             if (byteCount < 0)
-                Environment.FailFast("ArgumentOutOfRangeException: byteCount");
+                Fail(Failure.Negative, nameof(byteCount));
             return byteCount;
         }
 
-        internal override int Encode(char* chars, int charCount, byte* bytes, int capacity)
+        internal override int Encode(char* chars, int charCount, byte* bytes, int capacity, int at)
         {
             if (capacity >= 0)
             {
@@ -91,7 +89,7 @@ namespace System.Text
             return charCount;
         }
 
-        internal override int Decode(byte* bytes, int byteCount, char* chars, int capacity)
+        internal override int Decode(byte* bytes, int byteCount, char* chars, int capacity, int at)
         {
             if (capacity >= 0)
             {

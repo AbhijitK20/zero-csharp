@@ -3,6 +3,21 @@ open System
 open System.Threading
 open System.Threading.Tasks
 
+#if INJECTION
+type Injected() =
+    member _.Value = 3
+
+let injected () =
+    use provider =
+        Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions
+            .AddScoped<Injected>(Microsoft.Extensions.DependencyInjection.ServiceCollection())
+        |> Microsoft.Extensions.DependencyInjection.ServiceCollectionContainerBuilderExtensions.BuildServiceProvider
+    use scope = provider.CreateScope()
+    (Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<Injected>
+        scope.ServiceProvider)
+        .Value
+#endif
+
 #if LEAK || HELPER_LEAK
 let mutable saved = ResizeArray<int>()
 #endif
@@ -89,6 +104,36 @@ let handle (id: int) = task {
         copy.Add(items.[0])
         return copy.[0] + items.Count
 }
+
+type ManualClock() =
+    let tick = TaskCompletionSource<int>()
+    let mutable remaining = 0
+    member _.Advance(ms) =
+        remaining <- remaining - ms
+        if remaining = 0 then tick.SetResult(0)
+    interface ITimeProvider with
+        member _.Schedule(ms) =
+            remaining <- ms
+            tick.Task :> Task
+
+let provider : ITimeProvider = ManualClock() :> ITimeProvider
+
+let manual (id: int) = task {
+    do! Temporary.Delay(0, provider)
+    do! Temporary.Delay(10, provider)
+    return id
+}
+
+let testManual () =
+    let clock = provider :?> ManualClock
+    let handler = Temporary.AsyncHandler(fun id -> manual id)
+    let waiting = handler.RunAsync(42)
+    clock.Advance(9)
+    Fiber.Run()
+    if waiting.IsCompleted then failwith "early wake"
+    clock.Advance(1)
+    if waiting.Result <> 42 then failwith "manual delay"
+    clock.Advance(10)
 
 let timed (id: int) = task {
     let items = ResizeArray<int>()
@@ -434,6 +479,7 @@ let main _ =
 #if NATIVE_TEST || MEASURE
     timerBudgets ()
 #endif
+    testManual ()
     zeroDelays ()
     timers ()
     let order = Temporary.AsyncHandler(fun dish -> countOrderAsync dish)
@@ -493,5 +539,8 @@ let main _ =
 #endif
     loops a
     groups ()
+#if INJECTION
+    if injected () <> 3 then failwith "injected"
+#endif
     0
 #endif
