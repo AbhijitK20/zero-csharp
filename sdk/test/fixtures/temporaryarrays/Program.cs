@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Numerics.Tensors;
 
 static class Program
@@ -62,7 +63,71 @@ static class Program
     }
     // docs:end
 
+    // docs:list
+    static int LongestWord(string text)
+    {
+        using var scope = Temporary.Open();
+        var words = new List<string>();
+        foreach (string part in text.Split(','))
+            words.Add(part.Trim());
+        int longest = 0;
+        for (int i = 0; i < words.Count; i++)
+            if (words[i].Length > longest) longest = words[i].Length;
+        return longest;
+    }
+    // docs:end
+
+    static void AddTrimmed(List<string> words, string text) => words.Add(text.Trim());
+
+    static int CountMixed(string text)
+    {
+        using var scope = Temporary.Open();
+        var words = new List<string> { text, text.ToUpperInvariant() };
+        AddTrimmed(words, text);
+        return words.Count;
+    }
+
 #if REJECT
+    static readonly List<string> kept = new();
+    static string saved = "";
+
+    static void BadOuterList(string text)
+    {
+        using var scope = Temporary.Open();
+        kept.Add(text.Trim());
+    }
+
+    static void BadEitherList(bool own, string text)
+    {
+        using var scope = Temporary.Open();
+        var words = own ? new List<string>() : kept;
+        words.Add(text.Trim());
+    }
+
+    static void BadInnerList(string text)
+    {
+        using var scope = Temporary.Open();
+        var lists = new List<List<string>>();
+        lists.Add(kept);
+        lists[0].Add(text.Trim());
+    }
+
+    static string BadListItem(string text)
+    {
+        using var scope = Temporary.Open();
+        var words = new List<string>();
+        words.Add(text.Trim());
+        return words[0];
+    }
+
+    static void BadListSave(string text)
+    {
+        using var scope = Temporary.Open();
+        var words = new List<string>();
+        words.Add(text.Trim());
+        saved = words[0];
+    }
+
     static BitArray BadBits(int n)
     {
         using var scope = Temporary.Open();
@@ -97,6 +162,8 @@ static class Program
         float[] scores = { 1000, 1001, 1002 };
         var equal = new float[1024];
         if (CountBelow(50_000) != 5133) return 6;
+        string text = "tea , coffee , milk";
+        for (int i = 0; i < 5; i++) text += " , " + text;
         long before = 0;
         for (int i = 0; i <= 100; i++)
         {
@@ -110,6 +177,7 @@ static class Program
             float best = Highest(scores);
             if (!(best > 0.6652f && best < 0.6653f) || scores[0] != 1000 ||
                 Highest(equal) != 1f / 1024) return 4;
+            if (LongestWord(text) != 6 || CountMixed(" tea ") != 3) return 7;
             if (i == 0) before = GC.GetTotalAllocatedBytes();
             if (GC.GetTotalAllocatedBytes() != before) return 5;
         }
