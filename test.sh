@@ -158,6 +158,7 @@ SAMPLES=(
     LineSums
     OrderQueue
     WordGroups
+    CountPrimes
     StringFuzz
     WebEncode
     QuizStep1
@@ -294,6 +295,7 @@ DOS_SAMPLES=(
     LineSums
     OrderQueue
     WordGroups
+    CountPrimes
     StringFuzz
     QuizStep1
     QuizStep2
@@ -485,6 +487,7 @@ ARM_SAMPLES=(
     LineSums
     OrderQueue
     WordGroups
+    CountPrimes
     QuizStep1
     QuizStep2
     QuizStep3
